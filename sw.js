@@ -1,7 +1,11 @@
-const CACHE_NAME = 'trainflow-pwa-v1';
+const CACHE_NAME = 'trainflow-pwa-v2';
 const PRECACHE_ASSETS = [
   './',
   './index.html',
+  './app.js',
+  './core/science-engine.js',
+  './data/science-rules.js',
+  './data/exercises.js',
   './manifest.webmanifest',
   './icon-192.png',
   './icon-512.png',
@@ -41,7 +45,6 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Navigation requests: Network first with fast cache fallback (ensures smooth updates while working 100% offline)
   if (req.mode === 'navigate') {
     event.respondWith(
       fetch(req)
@@ -57,7 +60,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static app assets: Cache first, then network & update cache
   event.respondWith(
     caches.match(req).then((cached) => {
       if (cached) return cached;
