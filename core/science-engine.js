@@ -1101,3 +1101,208 @@ export function analyzePlanScience(plan, logs = [], settings = {}, userProfile =
     tips
   };
 }
+
+/**
+ * Erstellt eine verständliche, evidenzbasierte Erklärung für eine konkrete Übung
+ * an ihrer exakten Position innerhalb eines Trainingstags (für den ausführlichen Plan-Assistenten).
+ */
+export function explainPlannedExercise(plan, dayIndex, exIndex, options = {}, userProfile = null) {
+  const day = plan?.days?.[dayIndex];
+  const item = day?.exercises?.[exIndex];
+  if (!day || !item) return null;
+
+  const totalInDay = day.exercises.length;
+  const dbEx = resolveDbExercise(item);
+  const goal = options.goal || plan?.meta?.goal || userProfile?.goal || 'hypertrophie';
+  const goalCfg = SCIENCE_RULES.goals[goal] || SCIENCE_RULES.goals.hypertrophie;
+  const mods = computePersonalProfileModifiers(userProfile);
+  const avoidJoints = (options.avoidJoints && options.avoidJoints.length)
+    ? options.avoidJoints
+    : (mods.avoidJoints || []);
+  const focusMuscles = mods.focusProfile?.boostMuscles || [];
+  const sportType = options.sportType ?? plan?.meta?.sportType ?? userProfile?.sportType ?? '';
+  const tempo = SCIENCE_RULES.tempoGuidelines?.[goal] || SCIENCE_RULES.tempoGuidelines?.hypertrophie;
+  const restSec = getSmartRestSec(goal, item, 90, userProfile);
+  const patInfo = dbEx ? SCIENCE_RULES.movementPatterns?.[dbEx.pattern] : null;
+
+  // 1. Reihenfolge-Begründung (Grgic et al. 2018; orderingRules)
+  let orderTitle = `Position ${exIndex + 1} von ${totalInDay}`;
+  let orderReason = '';
+
+  const remainingEx = day.exercises.slice(exIndex + 1).map((e) => resolveDbExercise(e)).filter(Boolean);
+  const hasLaterPushIso = remainingEx.some((e) => e.pattern === 'push_isolation' || e.pattern === 'side_delt');
+
+  if (exIndex === 0) {
+    orderTitle = `1. Übung (Start & höchste Priorität)`;
+    orderReason = 'Übungen am Beginn der Einheit erzielen laut Meta-Analyse (Grgic et al. 2018) die größten Kraftzuwächse, weil Nervensystem und Stützmuskulatur noch komplett frisch sind.';
+  } else if (dbEx && dbEx.pattern === 'triceps' && hasLaterPushIso) {
+    orderTitle = `Position ${exIndex + 1} (Bewusster Pausen-Puffer)`;
+    orderReason = 'Die großen Drückübungen sind abgeschlossen. Indem Trizeps vor den abschließenden Brust-/Schulter-Isolationen trainiert wird, bekommen Brust und Schultern ~10 Min. aktive Erholung ohne Leistungsverlust.';
+  } else if (dbEx && dbEx.category === 'compound' && exIndex <= 2) {
+    orderTitle = `Position ${exIndex + 1} (Zentrale Mehrgelenksübung)`;
+    orderReason = 'Schwere Mehrgelenksübungen stehen im ersten Drittel der Einheit, damit hohe Technikqualität und maximale Kraftentwicklung vor einsetzender Ermüdung genutzt werden.';
+  } else if (dbEx && dbEx.category === 'compound') {
+    orderTitle = `Position ${exIndex + 1} (Ergänzende Grundübung)`;
+    orderReason = 'Ergänzt die vorangegangenen Hauptübungen aus einem anderen Winkel oder einbeinig/einarmig, solange noch ausreichend Energie für saubere Ausführung da ist.';
+  } else if (dbEx && (dbEx.category === 'core' || dbEx.category === 'prehab' || dbEx.pattern === 'calves_straight' || dbEx.pattern === 'calves_bent')) {
+    orderTitle = `Position ${exIndex + 1} (Abschluss / Finisher)`;
+    orderReason = 'Core, Waden und Prehab gehören ans Ende der Einheit – so bleiben Rumpfstabilität, Fußgewölbe und Griffkraft bei den schweren Grundübungen davor vollständig frisch.';
+  } else if (dbEx && dbEx.pattern === 'biceps') {
+    orderTitle = `Position ${exIndex + 1} (Arm-Isolation nach dem Rücken)`;
+    orderReason = 'Bizeps kommt bewusst nach den Rückenübungen: Würde er vorher ermüdet, würde er deine Zugleistung beim Rudern und Latzug frühzeitig ausbremsen.';
+  } else {
+    orderTitle = `Position ${exIndex + 1} (Gezielte Isolation)`;
+    orderReason = 'Nach den großen Mehrgelenksübungen kannst du diesen Zielmuskel gezielt und sicher nahe ans Muskelversagen ausbelasten, ohne vorherige Grundübungen zu schwächen.';
+  }
+
+  // 2. Auswahl-Begründungen (Warum genau diese Übung?)
+  const selectionReasons = [];
+  if (patInfo) {
+    selectionReasons.push(`Deckt das Bewegungsmuster „${patInfo.label}“ ab.`);
+  }
+  if (dbEx?.lengthenedBias) {
+    selectionReasons.push('Starker Reiz in der gedehnten Muskelposition – laut Studien (Wolf et al. 2023) besonders effektiv für Muskelwachstum.');
+  }
+  if (dbEx && avoidJoints.length) {
+    const jMap = { shoulder: 'Schulter', knee: 'Knie', lowerBack: 'unteren Rücken' };
+    const protectedJoints = avoidJoints.filter((j) => dbEx.jointFriendly?.[j] !== false);
+    if (protectedJoints.length) {
+      selectionReasons.push(`Gelenkschonend gewählt für: ${protectedJoints.map((j) => jMap[j] || j).join(', ')}.`);
+    }
+  }
+  if (dbEx && focusMuscles.length && dbEx.primary.some((m) => focusMuscles.includes(m))) {
+    selectionReasons.push(`Trifft deinen gewählten Schwerpunkt (${mods.focusProfile.label}) direkt.`);
+  }
+  if (dbEx && (goal === 'athletik' || sportType) && (dbEx.athleticValue || 1) >= 3) {
+    selectionReasons.push('Hoher athletischer Übertrag auf Sprung-, Sprint- oder Ballsport und Gelenkstabilität.');
+  }
+  const tallCm = SCIENCE_RULES.userPersonalization?.heightBiomechanics?.tallThresholdCm || 188;
+  if (dbEx && mods.heightCm && mods.heightCm >= tallCm && ['knee_dominant', 'pull_horizontal'].includes(dbEx.pattern) && dbEx.jointFriendly?.lowerBack) {
+    selectionReasons.push(`Besonders günstiger, rückenfreundlicher Hebel für ${mods.heightCm} cm Körpergröße.`);
+  }
+  if (!selectionReasons.length) {
+    selectionReasons.push('Solide, bewährte Übung mit gutem Verhältnis aus Trainingsreiz und Ermüdung.');
+  }
+
+  // 3. Dosierung (Sätze, Wdh., RIR, Pause, Tempo)
+  const baseRir = dbEx && dbEx.category === 'isolation'
+    ? goalCfg.rirTargets.isolation
+    : goalCfg.rirTargets.compound;
+  const rirLow = Math.max(baseRir[0], mods.minRirFloor);
+  const rirHigh = Math.max(baseRir[1], rirLow + 1);
+
+  // 4. Wochentag-Zuordnung des aktuellen Tages ermitteln
+  const wdNames = { 1: 'Montag', 2: 'Dienstag', 3: 'Mittwoch', 4: 'Donnerstag', 5: 'Freitag', 6: 'Samstag', 0: 'Sonntag' };
+  const assignedWeekdays = Object.entries(plan?.schedule || {})
+    .filter(([, v]) => v?.type === 'day' && v.dayId === day.id)
+    .map(([k]) => wdNames[Number(k)])
+    .filter(Boolean);
+
+  return {
+    orderTitle,
+    orderReason,
+    selectionReasons,
+    dosage: {
+      sets: Number(item.sets) || 3,
+      reps: Number(item.reps) || 10,
+      rirText: `${rirLow}–${rirHigh} Wdh. Reserve (RIR)`,
+      restSec,
+      tempoText: tempo ? tempo.summary : '2–3 Sek. kontrolliert absenken, zügig heben'
+    },
+    assignedWeekdays,
+    goalLabel: goalCfg.label
+  };
+}
+
+/**
+ * Liefert passende Alternativübungen für den ausführlichen Plan-Walkthrough,
+ * falls jemand eine Übung nicht mag oder das Gerät nicht zur Verfügung hat.
+ */
+export function getWalkthroughAlternatives(item, {
+  equipmentProfile = 'studio',
+  avoidJoints = [],
+  dayExerciseDbIds = []
+} = {}) {
+  const dbEx = resolveDbExercise(item);
+  if (!dbEx) return [];
+
+  const inDaySet = new Set(dayExerciseDbIds);
+  inDaySet.add(dbEx.id);
+
+  const seen = new Set([dbEx.id]);
+  const results = [];
+
+  const addCandidates = (list, strictEquip) => {
+    for (const cand of list) {
+      if (!cand || seen.has(cand.id) || inDaySet.has(cand.id)) continue;
+      seen.add(cand.id);
+      const isJointSafe = !avoidJoints.length || avoidJoints.every((j) => cand.jointFriendly?.[j] !== false);
+      const fitsEquip = !equipmentProfile || cand.equipmentTags.includes(equipmentProfile);
+      results.push({
+        ...cand,
+        isJointSafe,
+        fitsEquip,
+        strictMatch: strictEquip && isJointSafe && fitsEquip
+      });
+    }
+  };
+
+  // 1. Kuratierte Alternativen passend zu Equipment & Gelenk
+  addCandidates(getAlternatives(dbEx.id, { equipmentProfile, avoidJoints }), true);
+  // 2. Gleiches Bewegungsmuster passend zu Equipment & Gelenk
+  addCandidates(filterExercises({ pattern: dbEx.pattern, equipmentProfile, avoidJoints }), true);
+  // 3. Fallback: Kuratierte Alternativen (auch anderes Equipment, z. B. Studio-Wechsel)
+  if (results.length < 3) {
+    addCandidates(getAlternatives(dbEx.id, { avoidJoints }), false);
+  }
+  // 4. Fallback: Gleiches Muster ohne Equipment-Filter
+  if (results.length < 4) {
+    addCandidates(EXERCISES.filter((e) => e.pattern === dbEx.pattern), false);
+  }
+
+  return results.slice(0, 6);
+}
+
+/**
+ * Tauscht eine Übung im Plan-Entwurf gegen eine gewählte Alternative aus und aktualisiert
+ * Ziel-Wiederholungen, Pause, Technik-Hinweis und Gewichtsart automatisch.
+ */
+export function swapExerciseInDraftPlan(plan, dayIndex, exIndex, newDbId, options = {}, userProfile = null) {
+  const day = plan?.days?.[dayIndex];
+  const oldEx = day?.exercises?.[exIndex];
+  const alt = findExerciseById(newDbId);
+  if (!day || !oldEx || !alt) return null;
+
+  const goal = options.goal || plan?.meta?.goal || userProfile?.goal || 'hypertrophie';
+  const goalCfg = SCIENCE_RULES.goals[goal] || SCIENCE_RULES.goals.hypertrophie;
+  const mods = computePersonalProfileModifiers(userProfile);
+
+  let repTuple = alt.defaultRepRange || [8, 12];
+  if (alt.defaultWeightType === 'time') repTuple = [30, 60];
+  else if (alt.category === 'core' || alt.category === 'prehab') repTuple = goalCfg.repRanges.core || [12, 18];
+  else if (alt.category === 'isolation') repTuple = goalCfg.repRanges.isolation || [10, 15];
+  else if (exIndex < 2) repTuple = goalCfg.repRanges.compound || [6, 10];
+  else repTuple = goalCfg.repRanges.secondaryCompound || [8, 12];
+
+  const targetReps = Math.round((repTuple[0] + repTuple[1]) / 2);
+  const baseRir = alt.category === 'compound' ? goalCfg.rirTargets.compound : goalCfg.rirTargets.isolation;
+  const rirLow = Math.max(baseRir[0], mods.minRirFloor);
+  const rirHigh = Math.max(baseRir[1], rirLow + 1);
+  const restSec = getRestRecommendation(goal, alt, userProfile);
+  const rirNote = `Ziel: ${repTuple[0]}–${repTuple[1]} Wdh. (${rirLow}–${rirHigh} RIR) · Pause ~${restSec}s`;
+
+  const updated = {
+    ...oldEx,
+    dbId: alt.id,
+    name: alt.name,
+    muscle: alt.uiGroup,
+    weight: null,
+    weightType: alt.defaultWeightType || 'total',
+    equipment: alt.equipment || '',
+    reps: targetReps,
+    note: `${rirNote}${alt.cue ? ' | ' + alt.cue : ''}`,
+    cue: alt.cue || ''
+  };
+  day.exercises[exIndex] = updated;
+  return updated;
+}

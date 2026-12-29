@@ -1,5 +1,5 @@
 /**
- * TrainFlow PWA v3.5 – Hauptanwendung (ES-Modul)
+ * TrainFlow PWA v3.6 – Hauptanwendung (ES-Modul)
  * 100 % offline, optionales lokales Profil-System, evidenzbasierte Personalisierung.
  */
 
@@ -21,7 +21,10 @@ import {
   generateSciencePlan,
   analyzePlanScience,
   buildWarmupRamp,
-  computeStreakStatus
+  computeStreakStatus,
+  explainPlannedExercise,
+  getWalkthroughAlternatives,
+  swapExerciseInDraftPlan
 } from './core/science-engine.js';
 import { getExerciseGuide } from './data/exercise-guides.js';
 
@@ -145,6 +148,7 @@ let deferredInstallPrompt = null;
 let waitingSw = null;
 let sharedPlanCandidate = null;
 let pendingFinishDiffs = [];
+let planWalkthrough = null;
 
 function enrichPlanExercises(plan) {
   if (!plan || !Array.isArray(plan.days)) return plan;
@@ -1970,6 +1974,7 @@ function renderPlanTab(u) {
         <button class="btn btn-sm btn-primary" onclick="addNewDayPrompt()">+ Trainingstag</button>
         <button class="btn btn-sm" onclick="document.getElementById('hiddenExcelInput').click()">📊 Excel/CSV importieren</button>
         <button class="btn btn-sm" onclick="openAssistantModal()">🧬 Assistent</button>
+        ${days.some((d) => d.exercises.length) ? `<button class="btn btn-sm" onclick="openExistingPlanWalkthrough()">🧭 Plan durchgehen</button>` : ''}
       </div>
       ${u.plan.meta?.splitReason ? `
         <div class="alert alert-info" style="margin:10px 0 0;font-size:0.8rem;">
@@ -2466,7 +2471,7 @@ function renderSettingsTab(u) {
     </div>
 
     <div class="card">
-      <h3 class="card-title" style="margin-bottom:6px;">TrainFlow PWA v3.5</h3>
+      <h3 class="card-title" style="margin-bottom:6px;">TrainFlow PWA v3.6</h3>
       <div class="small muted">
         Datenbank: ${EXERCISES.length} Übungen · ${Object.keys(SCIENCE_RULES.movementPatterns).length} Muster · ${SCIENCE_RULES.evidenceReferences.length} Studien-Referenzen.<br/>
         • <strong>Android (Chrome):</strong> „App installieren“ oder Menü (⋮) → <em>App installieren</em>.<br/>
@@ -2725,9 +2730,12 @@ function openAssistantModal() {
       `).join('')}
     </div>
 
-    <div class="row" style="justify-content:flex-end;">
-      <button class="btn" onclick="closeModal()">Abbrechen</button>
-      <button class="btn btn-primary" onclick="applyAssistantPlan()">${u.isCustomProfile ? `Plan für ${esc(displayProfileName(u))} erstellen` : 'Plan erstellen'}</button>
+    <div style="display:flex;flex-direction:column;gap:8px;">
+      <div class="grid-2">
+        <button class="btn" onclick="applyAssistantPlan('fast')">⚡ Schnell erstellen</button>
+        <button class="btn btn-primary" onclick="applyAssistantPlan('detailed')">🧭 Ausführlich durchgehen</button>
+      </div>
+      <button class="btn btn-ghost btn-sm btn-block" onclick="closeModal()">Abbrechen</button>
     </div>
   `);
 }
@@ -2737,7 +2745,7 @@ function toggleAstSplitRow() {
   document.getElementById('astSplitRow')?.classList.toggle('hidden', days !== '3');
 }
 
-function applyAssistantPlan() {
+function applyAssistantPlan(mode = 'fast') {
   const u = getActiveUser();
   const goal = document.getElementById('astGoal').value;
   const level = document.getElementById('astLevel').value;
@@ -2757,17 +2765,432 @@ function applyAssistantPlan() {
   u.profile.sportType = sportType;
   u.profile.sportDays = sportDays;
 
-  const result = generateSciencePlan({
+  const options = {
     goal, level, daysPerWeek, splitStyle, timeBudget,
     equipmentProfile, focus, avoidJoints, sportType, sportDays
-  }, u.profile);
+  };
+  const result = generateSciencePlan(options, u.profile);
+
+  if (mode === 'detailed') {
+    startPlanWalkthrough(result.plan, options, false);
+    return;
+  }
 
   u.plan = result.plan;
   u.activeSession = null;
   saveState();
   closeModal();
   switchTab('plan');
-  showToast('Wissenschaftlicher Plan erstellt!');
+  showToast('Plan erstellt!');
+}
+
+function openExistingPlanWalkthrough() {
+  const u = getActiveUser();
+  if (!u?.plan?.days?.length) return;
+  const clone = JSON.parse(JSON.stringify(u.plan));
+  const options = {
+    goal: u.profile.goal || clone.meta?.goal || 'hypertrophie',
+    level: u.profile.level || clone.meta?.level || 'fortgeschritten',
+    equipmentProfile: clone.meta?.equipmentProfile || 'studio',
+    avoidJoints: u.profile.avoidJoints || [],
+    sportType: u.profile.sportType || clone.meta?.sportType || ''
+  };
+  startPlanWalkthrough(clone, options, true);
+}
+
+function startPlanWalkthrough(draftPlan, options, isExistingPlan = false) {
+  const originals = {};
+  (draftPlan.days || []).forEach((d, di) => {
+    (d.exercises || []).forEach((ex, ei) => {
+      originals[`${di}:${ei}`] = JSON.parse(JSON.stringify(ex));
+    });
+  });
+
+  planWalkthrough = {
+    plan: draftPlan,
+    options,
+    isExistingPlan,
+    step: -1, // -1 = Intro/Übersicht, 0..N-1 = Übungen, N = Abschluss
+    originals,
+    swappedKeys: {},
+    previewAltId: null
+  };
+  renderPlanWalkthroughModal();
+}
+
+function getWalkthroughFlatSteps() {
+  if (!planWalkthrough?.plan?.days) return [];
+  const flat = [];
+  planWalkthrough.plan.days.forEach((d, di) => {
+    (d.exercises || []).forEach((ex, ei) => {
+      flat.push({ dayIdx: di, exIdx: ei, dayName: d.name, ex });
+    });
+  });
+  return flat;
+}
+
+function wtGoToStep(stepIdx) {
+  if (!planWalkthrough) return;
+  const flat = getWalkthroughFlatSteps();
+  planWalkthrough.step = Math.max(-1, Math.min(flat.length, stepIdx));
+  planWalkthrough.previewAltId = null;
+  renderPlanWalkthroughModal();
+  const modal = document.getElementById('modalContent');
+  if (modal) modal.scrollTop = 0;
+}
+
+function wtJumpToDay(dayIdx) {
+  const flat = getWalkthroughFlatSteps();
+  const target = flat.findIndex((s) => s.dayIdx === dayIdx);
+  if (target >= 0) wtGoToStep(target);
+}
+
+function wtToggleAltPreview(altDbId) {
+  if (!planWalkthrough) return;
+  planWalkthrough.previewAltId = (planWalkthrough.previewAltId === altDbId) ? null : altDbId;
+  renderPlanWalkthroughModal();
+}
+
+function wtSwapCurrentExercise(newDbId) {
+  if (!planWalkthrough) return;
+  const flat = getWalkthroughFlatSteps();
+  const cur = flat[planWalkthrough.step];
+  if (!cur) return;
+  const u = getActiveUser();
+  const updated = swapExerciseInDraftPlan(
+    planWalkthrough.plan, cur.dayIdx, cur.exIdx, newDbId, planWalkthrough.options, u.profile
+  );
+  if (!updated) return;
+  planWalkthrough.swappedKeys[`${cur.dayIdx}:${cur.exIdx}`] = true;
+  planWalkthrough.previewAltId = null;
+  renderPlanWalkthroughModal();
+  showToast(`Getauscht auf: ${updated.name}`);
+}
+
+function wtRestoreOriginalExercise() {
+  if (!planWalkthrough) return;
+  const flat = getWalkthroughFlatSteps();
+  const cur = flat[planWalkthrough.step];
+  if (!cur) return;
+  const key = `${cur.dayIdx}:${cur.exIdx}`;
+  const orig = planWalkthrough.originals[key];
+  if (!orig) return;
+  planWalkthrough.plan.days[cur.dayIdx].exercises[cur.exIdx] = JSON.parse(JSON.stringify(orig));
+  delete planWalkthrough.swappedKeys[key];
+  planWalkthrough.previewAltId = null;
+  renderPlanWalkthroughModal();
+  showToast(`Original wiederhergestellt: ${orig.name}`);
+}
+
+function wtAdjustCurrentField(field, delta) {
+  if (!planWalkthrough) return;
+  const flat = getWalkthroughFlatSteps();
+  const cur = flat[planWalkthrough.step];
+  if (!cur) return;
+  const ex = planWalkthrough.plan.days[cur.dayIdx].exercises[cur.exIdx];
+  if (!ex) return;
+  if (field === 'sets') ex.sets = Math.max(1, Math.min(8, (Number(ex.sets) || 3) + delta));
+  if (field === 'reps') ex.reps = Math.max(1, Math.min(60, (Number(ex.reps) || 10) + delta));
+  renderPlanWalkthroughModal();
+}
+
+function wtRemoveCurrentExercise() {
+  if (!planWalkthrough) return;
+  const flat = getWalkthroughFlatSteps();
+  const cur = flat[planWalkthrough.step];
+  if (!cur) return;
+  const day = planWalkthrough.plan.days[cur.dayIdx];
+  if (!day || day.exercises.length <= 1) {
+    showToast('Mindestens 1 Übung sollte pro Tag bleiben – nutze lieber „Tauschen“.');
+    return;
+  }
+  const removedName = day.exercises[cur.exIdx].name;
+  day.exercises.splice(cur.exIdx, 1);
+  // Rebuild original keys safely after removal
+  const newFlat = getWalkthroughFlatSteps();
+  if (planWalkthrough.step >= newFlat.length) planWalkthrough.step = newFlat.length;
+  planWalkthrough.previewAltId = null;
+  renderPlanWalkthroughModal();
+  showToast(`„${removedName}“ entfernt`);
+}
+
+function wtFinishAndSave() {
+  if (!planWalkthrough) return;
+  const u = getActiveUser();
+  u.plan = planWalkthrough.plan;
+  u.activeSession = null;
+  const swappedCount = Object.keys(planWalkthrough.swappedKeys).length;
+  planWalkthrough = null;
+  saveState();
+  closeModal();
+  switchTab('plan');
+  showToast(swappedCount > 0
+    ? `Plan übernommen (${swappedCount} Übung${swappedCount > 1 ? 'en' : ''} angepasst)!`
+    : 'Plan übernommen!');
+}
+
+function renderPlanWalkthroughModal() {
+  if (!planWalkthrough) return;
+  const u = getActiveUser();
+  const plan = planWalkthrough.plan;
+  const flat = getWalkthroughFlatSteps();
+  const total = flat.length;
+  const step = planWalkthrough.step;
+
+  // --- INTRO: SPLIT & WOCHENPLAN ---
+  if (step < 0) {
+    const totalSets = plan.days.reduce((sum, d) => sum + d.exercises.reduce((a, e) => a + (Number(e.sets) || 0), 0), 0);
+    const schedHtml = WEEKDAYS.map((w) => {
+      const entry = plan.schedule?.[w.idx] || { type: 'rest' };
+      const dayObj = entry.type === 'day' ? plan.days.find((d) => d.id === entry.dayId) : null;
+      const pill = dayObj
+        ? `<span class="badge badge-accent">${w.short}: ${esc(dayObj.name)}</span>`
+        : (entry.type === 'sport'
+            ? `<span class="badge badge-sky">${w.short}: ${esc(entry.label || 'Sport')}</span>`
+            : `<span class="badge">${w.short}: Frei</span>`);
+      return pill;
+    }).join('');
+
+    openModal(`
+      <div class="row-between" style="margin-bottom:6px;">
+        <span class="badge badge-accent">🧭 Ausführlicher Plan-Durchgang</span>
+        <button class="btn btn-xs btn-ghost" onclick="closeModal()">✕</button>
+      </div>
+      <h3 style="margin:0 0 8px;font-size:1.15rem;">${esc(plan.name)}</h3>
+
+      ${plan.meta?.splitReason ? `
+        <div class="guide-section">
+          <div class="guide-section-title">Warum dieser Split?</div>
+          <div>${esc(plan.meta.splitReason)}</div>
+          ${plan.meta.sportRationale ? `<div style="margin-top:6px;"><strong>Sport-Puffer:</strong> ${esc(plan.meta.sportRationale)}</div>` : ''}
+        </div>
+      ` : ''}
+
+      <div class="guide-section">
+        <div class="guide-section-title">Wochenplan</div>
+        <div class="row" style="gap:5px;margin-top:4px;">${schedHtml}</div>
+      </div>
+
+      <div class="guide-section">
+        <div class="guide-section-title">${plan.days.length} Trainingstage · ${total} Übungen · ${totalSets} Sätze/Woche</div>
+        <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
+          ${plan.days.map((d, di) => `
+            <button class="wt-alt-card" style="width:100%;cursor:pointer;text-align:left;" onclick="wtJumpToDay(${di})">
+              <div>
+                <div style="font-weight:750;font-size:0.9rem;">Tag ${di + 1}: ${esc(d.name)}</div>
+                <div class="small muted">${d.exercises.length} Übungen · ${d.exercises.reduce((a, e) => a + (Number(e.sets) || 0), 0)} Sätze</div>
+              </div>
+              <span class="badge badge-accent">Ansehen ›</span>
+            </button>
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="wt-footer">
+        ${planWalkthrough.isExistingPlan
+          ? `<button class="btn btn-sm" onclick="closeModal()">Abbrechen</button>`
+          : `<button class="btn btn-sm" onclick="openAssistantModal()">← Zurück</button>`}
+        <div class="row" style="gap:6px;">
+          <button class="btn btn-sm" onclick="wtFinishAndSave()">Direkt speichern</button>
+          <button class="btn btn-sm btn-primary" onclick="wtGoToStep(0)">▶ Tag 1 starten</button>
+        </div>
+      </div>
+    `);
+    return;
+  }
+
+  // --- ABSCHLUSS-ÜBERSICHT ---
+  if (step >= total) {
+    const swappedCount = Object.keys(planWalkthrough.swappedKeys).length;
+    const totalSets = plan.days.reduce((sum, d) => sum + d.exercises.reduce((a, e) => a + (Number(e.sets) || 0), 0), 0);
+
+    openModal(`
+      <div class="row-between" style="margin-bottom:6px;">
+        <span class="badge badge-ok">✓ Durchgang abgeschlossen</span>
+        <button class="btn btn-xs btn-ghost" onclick="closeModal()">✕</button>
+      </div>
+      <h3 style="margin:0 0 8px;">Dein geprüfter Plan: ${esc(plan.name)}</h3>
+      <div class="row" style="gap:6px;margin-bottom:10px;">
+        <span class="badge">${plan.days.length} Tage</span>
+        <span class="badge">${total} Übungen</span>
+        <span class="badge">${totalSets} Sätze/Woche</span>
+        ${swappedCount ? `<span class="badge badge-accent">${swappedCount} getauscht</span>` : ''}
+      </div>
+
+      ${plan.days.map((d, di) => `
+        <div class="guide-section">
+          <div class="row-between" style="margin-bottom:5px;">
+            <strong style="font-size:0.9rem;">Tag ${di + 1}: ${esc(d.name)}</strong>
+            <button class="btn btn-xs btn-ghost" onclick="wtJumpToDay(${di})">Bearbeiten</button>
+          </div>
+          <ol class="guide-steps" style="font-size:0.82rem;">
+            ${d.exercises.map((ex) => `<li><strong>${esc(ex.name)}</strong> <span class="muted">(${ex.sets} × ${ex.reps})</span></li>`).join('')}
+          </ol>
+        </div>
+      `).join('')}
+
+      <div class="wt-footer">
+        <button class="btn btn-sm" onclick="wtGoToStep(${Math.max(0, total - 1)})">← Zurück</button>
+        <button class="btn btn-ok" onclick="wtFinishAndSave()">✓ Plan jetzt übernehmen</button>
+      </div>
+    `);
+    return;
+  }
+
+  // --- ÜBUNGS-SCHRITT (JEDER TAG, JEDE ÜBUNG) ---
+  const cur = flat[step];
+  const day = plan.days[cur.dayIdx];
+  const ex = cur.ex;
+  const pct = Math.round(((step + 1) / Math.max(1, total)) * 100);
+  const guide = getExerciseGuide(ex);
+  const explain = explainPlannedExercise(plan, cur.dayIdx, cur.exIdx, planWalkthrough.options, u.profile);
+  const dayDbIds = day.exercises.map((e) => e.dbId || resolveDbExercise(e)?.id).filter(Boolean);
+  const alts = getWalkthroughAlternatives(ex, {
+    equipmentProfile: planWalkthrough.options.equipmentProfile,
+    avoidJoints: planWalkthrough.options.avoidJoints,
+    dayExerciseDbIds: dayDbIds
+  });
+  const isSwapped = Boolean(planWalkthrough.swappedKeys[`${cur.dayIdx}:${cur.exIdx}`]);
+  const previewGuide = planWalkthrough.previewAltId ? getExerciseGuide(planWalkthrough.previewAltId) : null;
+
+  openModal(`
+    <div class="row-between" style="margin-bottom:4px;">
+      <span class="badge badge-accent">Tag ${cur.dayIdx + 1}/${plan.days.length}: ${esc(day.name)} · Übung ${cur.exIdx + 1}/${day.exercises.length}</span>
+      <div class="row" style="gap:4px;">
+        <button class="btn btn-xs btn-ghost" onclick="wtFinishAndSave()">Fertig</button>
+        <button class="btn btn-xs btn-ghost" onclick="closeModal()">✕</button>
+      </div>
+    </div>
+
+    <div class="progress-wrap" style="margin-top:4px;margin-bottom:8px;">
+      <div class="progress-bar" style="width:${pct}%"></div>
+    </div>
+
+    <div class="wt-day-tabs">
+      <button class="wt-day-tab" onclick="wtGoToStep(-1)">Übersicht</button>
+      ${plan.days.map((d, di) => `<button class="wt-day-tab ${di === cur.dayIdx ? 'active' : ''}" onclick="wtJumpToDay(${di})">${esc(d.name)}</button>`).join('')}
+    </div>
+
+    <div class="row-between" style="align-items:flex-start;margin-bottom:4px;">
+      <div>
+        <h3 style="margin:0;font-size:1.12rem;">${cur.exIdx + 1}. ${esc(ex.name)}</h3>
+        <div class="row" style="gap:5px;margin-top:5px;">
+          ${guide.equipment ? `<span class="badge">${esc(guide.equipment)}</span>` : ''}
+          ${guide.skillLabel ? `<span class="badge ${guide.skillLabel === 'Einsteigerfreundlich' ? 'badge-ok' : ''}">${esc(guide.skillLabel)}</span>` : ''}
+          ${guide.lengthenedBias ? '<span class="badge badge-accent">Dehnungsreiz</span>' : ''}
+          ${isSwapped ? '<span class="badge badge-sky">Getauscht ✓</span>' : ''}
+        </div>
+      </div>
+      ${isSwapped ? `<button class="btn btn-xs" onclick="wtRestoreOriginalExercise()">↩ Original</button>` : ''}
+    </div>
+
+    <div class="guide-visual">${guide.illustrationSvg}</div>
+
+    <div class="wt-dosage-bar">
+      <div class="wt-dosage-item">
+        <div class="wt-dosage-label">Sätze</div>
+        <div class="wt-mini-step">
+          <button onclick="wtAdjustCurrentField('sets', -1)">−</button>
+          <span class="wt-dosage-val">${ex.sets}</span>
+          <button onclick="wtAdjustCurrentField('sets', 1)">+</button>
+        </div>
+      </div>
+      <div class="wt-dosage-item">
+        <div class="wt-dosage-label">Ziel-Wdh.</div>
+        <div class="wt-mini-step">
+          <button onclick="wtAdjustCurrentField('reps', -1)">−</button>
+          <span class="wt-dosage-val">${ex.reps}</span>
+          <button onclick="wtAdjustCurrentField('reps', 1)">+</button>
+        </div>
+      </div>
+      <div class="wt-dosage-item">
+        <div class="wt-dosage-label">Pause</div>
+        <div class="wt-dosage-val" style="margin-top:4px;">~${explain.dosage.restSec}s</div>
+      </div>
+    </div>
+
+    <div class="guide-section" style="border-left:3px solid var(--accent);">
+      <div class="guide-section-title">Warum hier? (${esc(explain.orderTitle)})</div>
+      <div>${esc(explain.orderReason)}</div>
+      <ul class="wt-reason-list">
+        ${explain.selectionReasons.map((r) => `<li>${esc(r)}</li>`).join('')}
+      </ul>
+      <div class="small muted" style="margin-top:6px;">
+        <strong>RIR & Tempo:</strong> ${esc(explain.dosage.rirText)} · ${esc(explain.dosage.tempoText)}
+      </div>
+    </div>
+
+    <div class="guide-muscle-box">
+      <div>${guide.muscleMapSvg}</div>
+      <div style="font-size:0.82rem;display:flex;flex-direction:column;gap:6px;">
+        <div>
+          <div style="font-weight:800;font-size:0.74rem;color:var(--muted);text-transform:uppercase;margin-bottom:2px;">
+            <span class="legend-dot" style="background:var(--accent);"></span>Hauptmuskel
+          </div>
+          <div style="font-weight:700;">${esc(guide.primaryLabels.join(', '))}</div>
+        </div>
+        ${guide.secondaryLabels.length ? `
+          <div>
+            <div style="font-weight:800;font-size:0.74rem;color:var(--muted);text-transform:uppercase;margin-bottom:2px;">
+              <span class="legend-dot" style="background:var(--sky);"></span>Mittrainiert
+            </div>
+            <div>${esc(guide.secondaryLabels.join(', '))}</div>
+          </div>
+        ` : ''}
+      </div>
+    </div>
+
+    <div class="guide-section">
+      <div class="guide-section-title">So geht die Übung</div>
+      <div style="margin-bottom:6px;"><strong>Setup:</strong> ${esc(guide.setup)}</div>
+      <ol class="guide-steps">
+        ${guide.steps.map((s) => `<li>${esc(s)}</li>`).join('')}
+      </ol>
+      <div style="margin-top:7px;">
+        <div class="small" style="font-weight:750;color:var(--warn-text);margin-bottom:3px;">Typische Fehler vermeiden:</div>
+        <ul class="guide-mistakes">
+          ${guide.mistakes.map((m) => `<li>${esc(m)}</li>`).join('')}
+        </ul>
+      </div>
+    </div>
+
+    <div class="guide-section">
+      <div class="row-between" style="margin-bottom:6px;">
+        <div class="guide-section-title" style="margin:0;">Magst du sie nicht? Alternativen</div>
+        ${day.exercises.length > 1 ? `<button class="btn btn-xs btn-danger" onclick="wtRemoveCurrentExercise()">Übung streichen</button>` : ''}
+      </div>
+      ${alts.length ? alts.map((a) => `
+        <div class="wt-alt-card">
+          <div style="min-width:0;flex:1;">
+            <div style="font-weight:750;font-size:0.86rem;">
+              ${esc(a.name)}
+              ${a.isJointSafe && (planWalkthrough.options.avoidJoints || []).length ? '<span class="badge badge-ok" style="font-size:0.62rem;padding:1px 5px;">Schont Gelenk</span>' : ''}
+            </div>
+            <div class="small muted">${esc(a.equipment)}${a.lengthenedBias ? ' · Dehnungsreiz' : ''}${!a.fitsEquip ? ' · Anderes Equipment' : ''}</div>
+          </div>
+          <div class="row" style="gap:4px;flex-shrink:0;">
+            <button class="btn btn-xs btn-guide" onclick="wtToggleAltPreview('${a.id}')">${planWalkthrough.previewAltId === a.id ? 'Schließen' : 'ⓘ Bild'}</button>
+            <button class="btn btn-xs btn-primary" onclick="wtSwapCurrentExercise('${a.id}')">Tauschen</button>
+          </div>
+        </div>
+        ${previewGuide && planWalkthrough.previewAltId === a.id ? `
+          <div class="wt-alt-preview">
+            ${previewGuide.illustrationSvg}
+            <div class="small" style="margin-top:6px;"><strong>Setup:</strong> ${esc(previewGuide.setup)}</div>
+            <div class="row" style="justify-content:flex-end;margin-top:8px;">
+              <button class="btn btn-xs btn-primary" onclick="wtSwapCurrentExercise('${a.id}')">✓ Diese Übung übernehmen</button>
+            </div>
+          </div>
+        ` : ''}
+      `).join('') : `<div class="small muted">Keine weiteren Alternativen im gleichen Bewegungsmuster verfügbar.</div>`}
+    </div>
+
+    <div class="wt-footer">
+      <button class="btn btn-sm" onclick="wtGoToStep(${step - 1})">← Zurück</button>
+      <span class="small muted" style="font-weight:750;">${step + 1} / ${total}</span>
+      <button class="btn btn-sm btn-primary" onclick="wtGoToStep(${step + 1})">${step + 1 < total ? 'Nächste Übung →' : 'Abschließen →'}</button>
+    </div>
+  `);
 }
 
 function startBlankPlan() {
@@ -3351,7 +3774,7 @@ Object.assign(window, {
   moveSessionEx, openSwapSessionExModal, applySessionExSwap,
   openFinishWorkoutModal, confirmFinishWorkout, openAddSessionExModal,
   fillSessionExFromDb, confirmAddSessionEx, openSwitchDayConfirm, discardActiveSession,
-  openAssistantModal, toggleAstSplitRow, applyAssistantPlan, startBlankPlan,
+  openAssistantModal, toggleAstSplitRow, applyAssistantPlan, openExistingPlanWalkthrough, wtGoToStep, wtJumpToDay, wtToggleAltPreview, wtSwapCurrentExercise, wtRestoreOriginalExercise, wtAdjustCurrentField, wtRemoveCurrentExercise, wtFinishAndSave, startBlankPlan,
   updatePendingImportName, togglePendingSheet, autoFixSwappedCols,
   cancelSpreadsheetImport, finalizeSpreadsheetImport,
   renamePlanPrompt, addNewDayPrompt, renameDayPrompt, deleteDay,
