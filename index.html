@@ -361,6 +361,22 @@
     .week-dot.hit { background: var(--ok-soft); border-color: var(--ok); color: var(--ok-text); }
     .week-dot.joker { background: var(--sky-soft); border-color: var(--sky); color: var(--sky-text); }
     .week-dot.cur { border-color: var(--accent); }
+    .guide-visual { margin: 10px 0 12px; }
+    .guide-muscle-box {
+      display: grid; grid-template-columns: 1fr; gap: 10px; align-items: center;
+      background: var(--surface-2); border: 1px solid var(--border-soft);
+      border-radius: 12px; padding: 10px 12px; margin-bottom: 12px;
+    }
+    @media (min-width: 460px) { .guide-muscle-box { grid-template-columns: 1.05fr 1fr; } }
+    .guide-section {
+      background: var(--surface-2); border: 1px solid var(--border-soft);
+      border-radius: 11px; padding: 10px 12px; margin-bottom: 9px; font-size: 0.85rem;
+    }
+    .guide-section-title { font-weight: 800; font-size: 0.8rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; margin-bottom: 5px; }
+    .guide-steps { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; }
+    .guide-mistakes { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; color: var(--warn-text); }
+    .legend-dot { display: inline-block; width: 9px; height: 9px; border-radius: 999px; margin-right: 4px; vertical-align: middle; }
+    .btn-guide { color: var(--accent-text); background: var(--accent-soft); border-color: transparent; font-weight: 800; }
   </style>
 </head>
 <body>

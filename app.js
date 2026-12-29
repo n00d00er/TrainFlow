@@ -1,5 +1,5 @@
 /**
- * TrainFlow PWA v3.4 – Hauptanwendung (ES-Modul)
+ * TrainFlow PWA v3.5 – Hauptanwendung (ES-Modul)
  * 100 % offline, optionales lokales Profil-System, evidenzbasierte Personalisierung.
  */
 
@@ -23,6 +23,7 @@ import {
   buildWarmupRamp,
   computeStreakStatus
 } from './core/science-engine.js';
+import { getExerciseGuide } from './data/exercise-guides.js';
 
 const STORAGE_KEY = 'trainflow_state_v1';
 const SCHEMA_VERSION = 3;
@@ -1439,16 +1440,19 @@ function openSwapSessionExModal(exIdx) {
         ${list.map((a) => {
           const isJointSafe = !avoidJoints.length || avoidJoints.every((j) => a.jointFriendly?.[j] !== false);
           return `
-            <button class="option-card" style="padding:10px 12px;" onclick="applySessionExSwap(${exIdx}, '${a.id}')">
-              <div style="flex:1;">
+            <div class="row-between" style="padding:9px 11px;border:1px solid var(--border);border-radius:12px;background:var(--surface-2);gap:8px;flex-wrap:nowrap;">
+              <div style="flex:1;min-width:0;cursor:pointer;" onclick="applySessionExSwap(${exIdx}, '${a.id}')">
                 <div style="font-weight:750;font-size:0.9rem;">
                   ${esc(a.name)}
                   ${avoidJoints.length && isJointSafe ? '<span class="badge badge-ok" style="font-size:0.65rem;padding:1px 6px;">Gelenkschonend</span>' : ''}
                 </div>
                 <div class="small muted">${esc(a.equipment)} · ${weightUnitShort(a.defaultWeightType)} ${a.lengthenedBias ? '· Dehnungsreiz' : ''}</div>
-                <div class="small muted" style="margin-top:2px;font-style:italic;">${esc(a.cue)}</div>
               </div>
-            </button>
+              <div class="row" style="gap:4px;flex-shrink:0;">
+                <button class="btn btn-xs btn-guide" title="Anleitung ansehen" onclick="openExerciseGuideById('${a.id}')">ⓘ</button>
+                <button class="btn btn-xs btn-primary" onclick="applySessionExSwap(${exIdx}, '${a.id}')">Tauschen</button>
+              </div>
+            </div>
           `;
         }).join('')}
       </div>
@@ -1818,7 +1822,8 @@ function renderWorkoutTab(u, streak) {
                   ${hasJointConflict ? `<span class="badge badge-err">Gelenk-Hinweis</span>` : ''}
                 </div>
               </div>
-              <div class="row" style="gap:2px;">
+              <div class="row" style="gap:3px;">
+                <button class="btn btn-xs btn-guide" title="Übung mit Bild erklären" onclick="openSessionExGuide(${exIdx})">ⓘ</button>
                 ${dbEx ? `<button class="btn btn-xs btn-ghost" title="Alternative tauschen" onclick="openSwapSessionExModal(${exIdx})">⇄</button>` : ''}
                 <button class="btn btn-xs btn-ghost" title="Nach oben" onclick="moveSessionEx(${exIdx}, -1)">↑</button>
                 <button class="btn btn-xs btn-ghost" title="Nach unten" onclick="moveSessionEx(${exIdx}, 1)">↓</button>
@@ -2026,7 +2031,8 @@ function renderPlanTab(u) {
               </div>
               ${ex.topSetNote ? `<div class="small" style="color:var(--sky-text);">${esc(ex.topSetNote)}</div>` : ''}
             </div>
-            <div class="row" style="gap:2px;flex-shrink:0;">
+            <div class="row" style="gap:3px;flex-shrink:0;">
+              <button class="btn btn-xs btn-guide" title="Übung mit Bild erklären" onclick="openPlanExGuide('${d.id}', '${ex.id}')">ⓘ</button>
               <button class="btn btn-xs btn-ghost" onclick="movePlanEx('${d.id}', ${i}, -1)">↑</button>
               <button class="btn btn-xs btn-ghost" onclick="movePlanEx('${d.id}', ${i}, 1)">↓</button>
               <button class="btn btn-xs" onclick="openEditExerciseModal('${d.id}', '${ex.id}')">✎</button>
@@ -2460,7 +2466,7 @@ function renderSettingsTab(u) {
     </div>
 
     <div class="card">
-      <h3 class="card-title" style="margin-bottom:6px;">TrainFlow PWA v3.4</h3>
+      <h3 class="card-title" style="margin-bottom:6px;">TrainFlow PWA v3.5</h3>
       <div class="small muted">
         Datenbank: ${EXERCISES.length} Übungen · ${Object.keys(SCIENCE_RULES.movementPatterns).length} Muster · ${SCIENCE_RULES.evidenceReferences.length} Studien-Referenzen.<br/>
         • <strong>Android (Chrome):</strong> „App installieren“ oder Menü (⋮) → <em>App installieren</em>.<br/>
@@ -2828,7 +2834,10 @@ function openEditExerciseModal(dayId, exId) {
   openModal(`
     <h3 style="margin:0 0 10px;">${exId ? 'Übung bearbeiten' : 'Neue Übung'} (${esc(day.name)})</h3>
 
-    <label class="field-label">Schnellauswahl aus Übungsdatenbank (${EXERCISES.length} Übungen, optional)</label>
+    <div class="row-between" style="margin-bottom:4px;">
+      <label class="field-label" style="margin:0;">Übungsdatenbank (${EXERCISES.length} Übungen)</label>
+      <button class="btn btn-xs btn-guide" onclick="openEditorExGuide()">ⓘ Anleitung</button>
+    </div>
     <select id="exDbPicker" onchange="fillFromDbPicker(this.value)" style="margin-bottom:10px;">
       <option value="">– Frei eingeben oder aus Datenbank wählen –</option>
       ${EXERCISES.map((e) => `<option value="${e.id}" ${e.id === ex.dbId ? 'selected' : ''}>${esc(e.name)} (${esc(e.uiGroup)} · ${esc(e.equipment)})</option>`).join('')}
@@ -3133,6 +3142,105 @@ function updateStreakWeeklyTarget(val) {
   showToast('Streak-Wochenziel aktualisiert');
 }
 
+function renderExerciseGuideModal(guide) {
+  openModal(`
+    <div class="row-between" style="align-items:flex-start;margin-bottom:6px;">
+      <div>
+        <h3 style="margin:0;font-size:1.12rem;">${esc(guide.name)}</h3>
+        <div class="row" style="gap:5px;margin-top:5px;">
+          ${guide.equipment ? `<span class="badge">${esc(guide.equipment)}</span>` : ''}
+          ${guide.patternLabel ? `<span class="badge badge-sky">${esc(guide.patternLabel)}</span>` : ''}
+          ${guide.skillLabel ? `<span class="badge ${guide.skillLabel === 'Einsteigerfreundlich' ? 'badge-ok' : ''}">${esc(guide.skillLabel)}</span>` : ''}
+          ${guide.lengthenedBias ? '<span class="badge badge-accent">Dehnungsreiz</span>' : ''}
+        </div>
+      </div>
+      <button class="btn btn-xs btn-ghost" onclick="closeModal()">✕</button>
+    </div>
+
+    <div class="guide-visual">${guide.illustrationSvg}</div>
+
+    <div class="guide-muscle-box">
+      <div>${guide.muscleMapSvg}</div>
+      <div style="font-size:0.82rem;display:flex;flex-direction:column;gap:6px;">
+        <div>
+          <div style="font-weight:800;font-size:0.74rem;color:var(--muted);text-transform:uppercase;margin-bottom:2px;">
+            <span class="legend-dot" style="background:var(--accent);"></span>Hauptmuskel
+          </div>
+          <div style="font-weight:700;">${esc(guide.primaryLabels.join(', '))}</div>
+        </div>
+        ${guide.secondaryLabels.length ? `
+          <div>
+            <div style="font-weight:800;font-size:0.74rem;color:var(--muted);text-transform:uppercase;margin-bottom:2px;">
+              <span class="legend-dot" style="background:var(--sky);"></span>Mittrainiert
+            </div>
+            <div>${esc(guide.secondaryLabels.join(', '))}</div>
+          </div>
+        ` : ''}
+      </div>
+    </div>
+
+    <div class="guide-section">
+      <div class="guide-section-title">1. Startposition (Setup)</div>
+      <div>${esc(guide.setup)}</div>
+    </div>
+
+    <div class="guide-section">
+      <div class="guide-section-title">2. Ausführung</div>
+      <ol class="guide-steps">
+        ${guide.steps.map((s) => `<li>${esc(s)}</li>`).join('')}
+      </ol>
+    </div>
+
+    <div class="guide-section" style="border-left:3px solid var(--warn);">
+      <div class="guide-section-title">Häufige Fehler vermeiden</div>
+      <ul class="guide-mistakes">
+        ${guide.mistakes.map((m) => `<li>${esc(m)}</li>`).join('')}
+      </ul>
+    </div>
+
+    ${guide.alternatives?.length ? `
+      <div style="margin-top:8px;margin-bottom:10px;">
+        <div class="guide-section-title" style="margin-bottom:6px;">Ähnliche Übungen / Alternativen</div>
+        <div class="row" style="gap:6px;">
+          ${guide.alternatives.map((alt) => `<button class="btn btn-xs" onclick="openExerciseGuideById('${alt.id}')">ⓘ ${esc(alt.name)}</button>`).join('')}
+        </div>
+      </div>
+    ` : ''}
+
+    <div class="row" style="justify-content:flex-end;margin-top:10px;">
+      <button class="btn btn-primary" onclick="closeModal()">Verstanden</button>
+    </div>
+  `);
+}
+
+function openExerciseGuideById(dbId) {
+  renderExerciseGuideModal(getExerciseGuide(dbId));
+}
+
+function openSessionExGuide(exIdx) {
+  const ex = getActiveUser()?.activeSession?.exercises?.[exIdx];
+  if (!ex) return;
+  renderExerciseGuideModal(getExerciseGuide(ex));
+}
+
+function openPlanExGuide(dayId, exId) {
+  const day = getActiveUser()?.plan?.days?.find((d) => d.id === dayId);
+  const ex = day?.exercises?.find((e) => e.id === exId);
+  if (!ex) return;
+  renderExerciseGuideModal(getExerciseGuide(ex));
+}
+
+function openEditorExGuide() {
+  const dbId = document.getElementById('exDbPicker')?.value || '';
+  const name = document.getElementById('exName')?.value?.trim() || '';
+  const muscle = document.getElementById('exMuscle')?.value || 'Brust';
+  if (!dbId && !name) {
+    showToast('Wähle erst eine Übung aus der Liste aus.');
+    return;
+  }
+  renderExerciseGuideModal(getExerciseGuide({ dbId: dbId || null, name, muscle }));
+}
+
 function openStreakModal() {
   const u = getActiveUser();
   const st = computeStreakStatus(u.plan, u.logs, u.settings);
@@ -3251,7 +3359,7 @@ Object.assign(window, {
   openEditExerciseModal, fillFromDbPicker, saveExerciseModal, deleteExercise, movePlanEx,
   viewLogDetails, deleteLog,
   setTheme, setWeightStep, setRestPreset, toggleSmartRest,
-  setStatsEx, setStatsMetric, setStatsVolMode, setStudyFilter, setStudySearch, openStreakModal, updateStreakWeeklyTarget,
+  setStatsEx, setStatsMetric, setStatsVolMode, setStudyFilter, setStudySearch, openStreakModal, updateStreakWeeklyTarget, openExerciseGuideById, openSessionExGuide, openPlanExGuide, openEditorExGuide,
   updateQuickProfileField, updateBoolSetting, resetAllData
 });
 

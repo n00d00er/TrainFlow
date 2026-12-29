@@ -1,4 +1,4 @@
-const CACHE_NAME = 'trainflow-pwa-v3.4';
+const CACHE_NAME = 'trainflow-pwa-v3.5';
 const PRECACHE_ASSETS = [
   './',
   './index.html',
@@ -6,6 +6,7 @@ const PRECACHE_ASSETS = [
   './core/science-engine.js',
   './data/science-rules.js',
   './data/exercises.js',
+  './data/exercise-guides.js',
   './manifest.webmanifest',
   './icon-192.png',
   './icon-512.png',
