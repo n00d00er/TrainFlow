@@ -1,4 +1,4 @@
-const CACHE_NAME = 'trainflow-pwa-v3.1';
+const CACHE_NAME = 'trainflow-pwa-v3.4';
 const PRECACHE_ASSETS = [
   './',
   './index.html',

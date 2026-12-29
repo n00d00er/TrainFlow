@@ -13,8 +13,12 @@ import {
   classifyVolumeZone,
   getRestRecommendation,
   evaluateFractionalBalance,
-  scoreExerciseOrder
+  scoreExerciseOrder,
+  getRecoveryAndNutritionGuidance,
+  buildWarmupRamp
 } from '../data/science-rules.js';
+
+export { getRecoveryAndNutritionGuidance, buildWarmupRamp };
 
 import {
   EXERCISES,
@@ -443,6 +447,160 @@ export function generateSciencePlan({
 /**
  * Berechnet Relativkraft (geschätztes 1RM / Körpergewicht) sofern Körpergewicht im Profil hinterlegt ist.
  */
+
+function getMondayDate(dateLike) {
+  const d = new Date(dateLike);
+  if (Number.isNaN(d.getTime())) return null;
+  const diffToMon = (d.getDay() + 6) % 7;
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - diffToMon);
+}
+
+function formatDateKey(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function addDaysLocal(d, days) {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days);
+}
+
+/**
+ * Bestimmt das sinnvolle Wochenziel (Krafteinheiten/Woche) für den Streak.
+ */
+export function resolveWeeklyStreakTarget(plan, settings = {}) {
+  const manual = Number(settings?.streakWeeklyTarget);
+  if (manual >= 1 && manual <= 7) return Math.round(manual);
+
+  const schedDays = Object.values(plan?.schedule || {}).filter((v) => v?.type === 'day').length;
+  if (schedDays >= 1) return Math.min(6, schedDays);
+
+  const planDays = Array.isArray(plan?.days) ? plan.days.length : 0;
+  if (planDays >= 1) return Math.min(5, planDays);
+  return 2;
+}
+
+/**
+ * Berechnet Wochen-Streak, Bestwert, aktuellen Wochenfortschritt, Erholungs-Joker
+ * sowie freigeschaltete Streak-Stufen & Meilenstein-Badges (Lally et al. 2010; Mazeas et al. 2022).
+ */
+export function computeStreakStatus(plan, logs = [], settings = {}, nowInput = new Date()) {
+  const cfg = SCIENCE_RULES.streakSystem || {};
+  const tiers = cfg.tiers || [];
+  const milestonesCfg = cfg.milestones || [];
+  const jokerMinPrior = cfg.jokerMinPriorStreakWeeks ?? 3;
+  const jokerCooldown = cfg.jokerCooldownWeeks ?? 4;
+
+  const weeklyTarget = resolveWeeklyStreakTarget(plan, settings);
+  const thisMon = getMondayDate(nowInput) || getMondayDate(new Date());
+  const thisMonKey = formatDateKey(thisMon);
+  const prevMonKey = formatDateKey(addDaysLocal(thisMon, -7));
+
+  const weekCounts = {};
+  let earliestMon = null;
+  let totalTonnage = 0;
+
+  for (const log of (logs || [])) {
+    totalTonnage += Number(log.totalVolume) || 0;
+    const m = getMondayDate(log.date);
+    if (!m) continue;
+    const k = formatDateKey(m);
+    weekCounts[k] = (weekCounts[k] || 0) + 1;
+    if (!earliestMon || m < earliestMon) earliestMon = m;
+  }
+
+  const thisWeekCount = weekCounts[thisMonKey] || 0;
+  const thisWeekHit = thisWeekCount >= weeklyTarget;
+
+  let run = 0;
+  let bestStreak = 0;
+  let weeksSinceJoker = 99;
+  let lastJokerWeek = null;
+  let totalHitWeeks = 0;
+
+  if (earliestMon && earliestMon <= thisMon) {
+    let cursor = new Date(earliestMon.getFullYear(), earliestMon.getMonth(), earliestMon.getDate());
+    let guard = 0;
+    while (cursor < thisMon && guard < 260) {
+      const k = formatDateKey(cursor);
+      const cnt = weekCounts[k] || 0;
+      if (cnt >= weeklyTarget) {
+        run += 1;
+        totalHitWeeks += 1;
+        weeksSinceJoker += 1;
+        if (run > bestStreak) bestStreak = run;
+      } else if (run >= jokerMinPrior && weeksSinceJoker >= jokerCooldown) {
+        // Erholungs-Joker schützt 1 Pause-/Urlaubswoche ohne den Streak zu erhöhen
+        weeksSinceJoker = 0;
+        lastJokerWeek = k;
+      } else {
+        run = 0;
+        weeksSinceJoker = 99;
+      }
+      cursor = addDaysLocal(cursor, 7);
+      guard += 1;
+    }
+  }
+
+  if (thisWeekHit) {
+    run += 1;
+    totalHitWeeks += 1;
+    if (run > bestStreak) bestStreak = run;
+  }
+
+  const currentStreak = run;
+  const jokerAvailable = currentStreak >= jokerMinPrior && weeksSinceJoker >= jokerCooldown;
+  const jokerSavedLastWeek = lastJokerWeek === prevMonKey;
+
+  let currentTier = tiers[0] || { minWeeks: 0, id: 'starter', icon: '🌱', label: 'Startbereit', desc: '' };
+  let nextTier = null;
+  for (let i = 0; i < tiers.length; i++) {
+    if (currentStreak >= tiers[i].minWeeks) {
+      currentTier = tiers[i];
+      nextTier = tiers[i + 1] || null;
+    }
+  }
+
+  const totalLogs = (logs || []).length;
+  const milestones = milestonesCfg.map((ms) => {
+    const val = ms.type === 'tonnage' ? totalTonnage : totalLogs;
+    return { ...ms, unlocked: val >= ms.target, progress: Math.min(100, Math.round((val / ms.target) * 100)) };
+  });
+
+  // Letzte 6 Wochen für kompakte Wochen-Historie
+  const recentWeeks = [];
+  for (let offset = 5; offset >= 0; offset--) {
+    const d = addDaysLocal(thisMon, -offset * 7);
+    const k = formatDateKey(d);
+    const cnt = weekCounts[k] || 0;
+    recentWeeks.push({
+      key: k,
+      isCurrent: offset === 0,
+      count: cnt,
+      hit: cnt >= weeklyTarget,
+      jokerUsed: lastJokerWeek === k
+    });
+  }
+
+  return {
+    currentStreak,
+    bestStreak,
+    weeklyTarget,
+    thisWeekCount,
+    thisWeekHit,
+    remainingThisWeek: Math.max(0, weeklyTarget - thisWeekCount),
+    totalLogs,
+    totalTonnage: Math.round(totalTonnage),
+    totalHitWeeks,
+    jokerAvailable,
+    jokerSavedLastWeek,
+    currentTier,
+    nextTier,
+    weeksToNextTier: nextTier ? Math.max(0, nextTier.minWeeks - currentStreak) : 0,
+    tiers: tiers.map((t) => ({ ...t, unlocked: bestStreak >= t.minWeeks, active: currentTier.id === t.id })),
+    milestones,
+    recentWeeks
+  };
+}
+
 export function computeRelativeStrength(e1rmKg, userProfile = null) {
   const bw = Number(userProfile?.weightKg);
   if (!bw || bw < 25 || !e1rmKg || e1rmKg <= 0) return null;
@@ -465,6 +623,8 @@ export function analyzePlanScience(plan, logs = [], settings = {}, userProfile =
       volume: { fractional: {}, direct: {}, patternSets: {}, unmatched: [], zones: {}, matchedCount: 0, totalExercises: 0 },
       balance: null,
       modifiers: mods,
+      guidance: getRecoveryAndNutritionGuidance(up, goal),
+      streak: computeStreakStatus(plan, logs, settings),
       tips: []
     };
   }
@@ -725,7 +885,7 @@ export function analyzePlanScience(plan, logs = [], settings = {}, userProfile =
           tips.push({
             level: 'warn', category: 'Sport-Regeneration', evidence: 'systematic-review',
             title: `Knapper Abstand: „${day.name}“ nur ${gapDays * 24} h vor Zusatzsport`,
-            text: `${sportRule.rationale} Schiebe den Bein-/Unterkörper-Tag möglichst so, dass mindestens ${sportRule.minHoursLowerBeforeSport} h Erholung vor dem Sport liegen.`
+            text: `${sportRule.rationale} Schiebe den Bein-/Unterkörper-Tag möglichst auf mindestens ${sportRule.minHoursLowerBeforeSport} h Abstand (Schumann et al. 2022: Interferenz betrifft v. a. Explosivkraft).`
           });
         }
       }
@@ -822,6 +982,103 @@ export function analyzePlanScience(plan, logs = [], settings = {}, userProfile =
     }
   }
 
+  // 9b. Stretch-Mediated Hypertrophy & Biomechanik-Checks (Maeo 2021/2023; Kassiano 2023)
+  const allDbIds = new Set();
+  const compoundRepSet = new Set();
+  let longestDaySets = 0;
+  for (const day of plan.days) {
+    let ds = 0;
+    for (const item of (day.exercises || [])) {
+      ds += Number(item.sets) || 0;
+      const dbEx = resolveDbExercise(item);
+      if (dbEx) {
+        allDbIds.add(dbEx.id);
+        if (dbEx.category === 'compound' && Number(item.reps) > 0) compoundRepSet.add(Number(item.reps));
+      }
+    }
+    if (ds > longestDaySets) longestDaySets = ds;
+  }
+
+  const smChecks = SCIENCE_RULES.stretchMediatedChecks || {};
+  const hasPushdown = allDbIds.has('triceps_pushdown_ez') || allDbIds.has('triceps_pushdown_rope');
+  const hasOverheadTri = allDbIds.has('triceps_overhead_cable') || allDbIds.has('db_overhead_triceps') || allDbIds.has('skullcrushers');
+  if (hasPushdown && !hasOverheadTri && smChecks.tricepsOverhead) {
+    tips.push({
+      level: 'info', category: 'Biomechanik', evidence: smChecks.tricepsOverhead.evidenceLevel,
+      title: smChecks.tricepsOverhead.title,
+      text: smChecks.tricepsOverhead.text
+    });
+  }
+  if (allDbIds.has('lying_leg_curl') && !allDbIds.has('seated_leg_curl') && smChecks.seatedLegCurl) {
+    tips.push({
+      level: 'info', category: 'Biomechanik', evidence: smChecks.seatedLegCurl.evidenceLevel,
+      title: smChecks.seatedLegCurl.title,
+      text: smChecks.seatedLegCurl.text
+    });
+  }
+  const hasStraightCalf = allDbIds.has('standing_calf_raise') || allDbIds.has('leg_press_calf_raise') || allDbIds.has('single_leg_calf_raise_bw');
+  if ((allDbIds.has('seated_calf_raise') || allDbIds.has('seated_db_calf_raise')) && !hasStraightCalf && smChecks.standingCalfStretch) {
+    tips.push({
+      level: 'info', category: 'Biomechanik', evidence: smChecks.standingCalfStretch.evidenceLevel,
+      title: smChecks.standingCalfStretch.title,
+      text: smChecks.standingCalfStretch.text
+    });
+  }
+
+  // 9c. Periodisierung bei Kraft-Fokus (Moesgaard et al. 2022)
+  if (goal === 'kraft' && compoundRepSet.size === 1 && totalExercises >= 6) {
+    const dp = SCIENCE_RULES.deloadAndPeriodization;
+    tips.push({
+      level: 'info', category: 'Periodisierung', evidence: dp.periodizationEvidenceLevel,
+      title: 'Wellenförmige Wiederholungen für Maximalkraft nutzen',
+      text: dp.periodizationRationale
+    });
+  }
+
+  // 9d. Zeiteffizienz-Tipp & Energieversorgung bei langen Einheiten (Iversen 2021; Sødal 2023; Henselmans 2022)
+  if (longestDaySets >= 24 || goal === 'zeiteffizient') {
+    const ts = SCIENCE_RULES.timeSavingMethods;
+    tips.push({
+      level: 'info', category: 'Zeiteffizienz', evidence: ts.evidenceLevel,
+      title: 'Zeit sparen mit Antagonisten-Supersätzen oder Drop-Sets',
+      text: ts.rationale
+    });
+  }
+
+  // 9e. Verletzungsprävention bei Sprint-/Sprung-/Laufsport (van Dyk 2019; Schumann 2022)
+  if ((sportType === 'volleyball_ballsport' || sportType === 'laufen_ausdauer') && !allDbIds.has('nordic_hamstring') && !allDbIds.has('romanian_deadlift_bb') && !allDbIds.has('romanian_deadlift_db')) {
+    const ip = SCIENCE_RULES.nutritionAndRecovery?.injuryPrevention;
+    if (ip) {
+      tips.push({
+        level: 'info', category: 'Prävention', evidence: 'meta-analysis',
+        title: 'Exzentrischer Hamstring-Schutz für deinen Zusatzsport',
+        text: ip.rationale
+      });
+    }
+  }
+
+  // 9f. Deload-Erkennung aus Trainingslogs (Bell et al. 2023)
+  const dpCfg = SCIENCE_RULES.deloadAndPeriodization;
+  const stagTipsCount = tips.filter((t) => t.category === 'Stagnation').length;
+  const recentWeeks = new Set();
+  const nowMs = Date.now();
+  (logs || []).forEach((l) => {
+    const dMs = new Date(l.date).getTime();
+    const weeksAgo = Math.floor((nowMs - dMs) / (7 * 86400000));
+    if (weeksAgo >= 0 && weeksAgo < dpCfg.deloadTriggerWeeks) {
+      recentWeeks.add(weeksAgo);
+    }
+  });
+  if (stagTipsCount >= dpCfg.deloadTriggerStagnatingExercises || recentWeeks.size >= dpCfg.deloadTriggerWeeks) {
+    tips.push({
+      level: 'warn', category: 'Deload', evidence: dpCfg.deloadEvidenceLevel,
+      title: stagTipsCount >= dpCfg.deloadTriggerStagnatingExercises
+        ? `Deload-Woche prüfen (${stagTipsCount} Übungen stagnieren)`
+        : `${recentWeeks.size} Trainingswochen am Stück – Deload erwägen`,
+      text: dpCfg.deloadRationale
+    });
+  }
+
   // 10. Backup-Erinnerung
   if ((logs || []).length >= 3) {
     const lastB = settings.lastBackupAt ? new Date(settings.lastBackupAt) : null;
@@ -839,6 +1096,8 @@ export function analyzePlanScience(plan, logs = [], settings = {}, userProfile =
     volume: { ...vol, zones, matchedCount, totalExercises },
     balance,
     modifiers: mods,
+    guidance: getRecoveryAndNutritionGuidance(up, goal),
+    streak: computeStreakStatus(plan, logs, settings),
     tips
   };
 }

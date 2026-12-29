@@ -1,5 +1,5 @@
 /**
- * TrainFlow PWA v3.1 – Hauptanwendung (ES-Modul)
+ * TrainFlow PWA v3.4 – Hauptanwendung (ES-Modul)
  * 100 % offline, optionales lokales Profil-System, evidenzbasierte Personalisierung.
  */
 
@@ -19,7 +19,9 @@ import {
   computeRelativeStrength,
   getSmartRestSec,
   generateSciencePlan,
-  analyzePlanScience
+  analyzePlanScience,
+  buildWarmupRamp,
+  computeStreakStatus
 } from './core/science-engine.js';
 
 const STORAGE_KEY = 'trainflow_state_v1';
@@ -69,6 +71,7 @@ function defaultSettings() {
     smartRest: true,
     weightStep: 2.5,
     soundEnabled: true,
+    streakWeeklyTarget: null,
     lastBackupAt: null
   };
 }
@@ -131,6 +134,8 @@ let currentTab = 'workout';
 let statsMetric = 'maxWeight';
 let statsVolMode = 'fractional';
 let selectedStatsEx = '';
+let studyFilter = 'all';
+let studySearch = '';
 let stopwatchInterval = null;
 let restInterval = null;
 let restRemaining = 0;
@@ -373,6 +378,7 @@ function formatDuration(sec) {
 function evidenceLabel(level) {
   if (level === 'meta-analysis') return 'Meta-Analyse';
   if (level === 'systematic-review' || level === 'rct-and-review') return 'Review / Studien';
+  if (level === 'expert-consensus') return 'Delphi-Konsens';
   return 'Praxis-Regel';
 }
 
@@ -487,27 +493,27 @@ function renderProfileFormFields(p, prefix = 'ep') {
   const joints = Array.isArray(p.avoidJoints) ? p.avoidJoints : [];
   const sDays = Array.isArray(p.sportDays) ? p.sportDays : [];
   return `
-    <label class="field-label">Name / Spitzname (optional)</label>
-    <input id="${prefix}Name" value="${esc(p.name || '')}" placeholder="z. B. Alex (oder leer lassen)" style="margin-bottom:10px;" />
+    <label class="field-label">Name / Spitzname</label>
+    <input id="${prefix}Name" value="${esc(p.name || '')}" placeholder="z. B. Alex" style="margin-bottom:10px;" />
 
     <div class="grid-3" style="margin-bottom:10px;">
       <div>
-        <label class="field-label">Alter (opt.)</label>
+        <label class="field-label">Alter</label>
         <input id="${prefix}Age" type="number" min="12" max="100" placeholder="z. B. 28" value="${p.age ?? ''}" />
       </div>
       <div>
-        <label class="field-label">Gewicht kg (opt.)</label>
+        <label class="field-label">Gewicht (kg)</label>
         <input id="${prefix}Weight" type="number" step="0.5" min="30" max="250" placeholder="z. B. 75" value="${p.weightKg ?? ''}" />
       </div>
       <div>
-        <label class="field-label">Größe cm (opt.)</label>
+        <label class="field-label">Größe (cm)</label>
         <input id="${prefix}Height" type="number" min="120" max="230" placeholder="z. B. 178" value="${p.heightCm ?? ''}" />
       </div>
     </div>
 
     <div class="grid-2" style="margin-bottom:10px;">
       <div>
-        <label class="field-label">Profil / Geschlecht (opt.)</label>
+        <label class="field-label">Geschlecht / Profil</label>
         <select id="${prefix}Sex">
           <option value="neutral" ${p.sex === 'neutral' ? 'selected' : ''}>Neutral / Keine Angabe</option>
           <option value="female" ${p.sex === 'female' ? 'selected' : ''}>Weiblich</option>
@@ -539,25 +545,25 @@ function renderProfileFormFields(p, prefix = 'ep') {
       </div>
     </div>
 
-    <label class="field-label">Schlaf & Alltagsstress (steuert Volumen-Toleranz & RIR)</label>
+    <label class="field-label">Schlaf & Alltagsstress</label>
     <select id="${prefix}Recovery" style="margin-bottom:10px;">
       ${Object.entries(SCIENCE_RULES.userPersonalization.recoveryProfiles).map(([k, r]) => `<option value="${k}" ${(p.recovery || 'normal') === k ? 'selected' : ''}>${esc(r.label)}</option>`).join('')}
     </select>
 
-    <label class="field-label">Gelenk-Schonung (optional – dauerhaft in Plan & Tipps aktiv)</label>
+    <label class="field-label">Gelenk-Schonung</label>
     <div class="row" style="gap:6px;margin-bottom:10px;">
       <label class="chip-check"><input type="checkbox" class="${prefix}-joint-cb" value="shoulder" ${joints.includes('shoulder') ? 'checked' : ''} /> Schulter schonen</label>
       <label class="chip-check"><input type="checkbox" class="${prefix}-joint-cb" value="knee" ${joints.includes('knee') ? 'checked' : ''} /> Knie schonen</label>
       <label class="chip-check"><input type="checkbox" class="${prefix}-joint-cb" value="lowerBack" ${joints.includes('lowerBack') ? 'checked' : ''} /> Unteren Rücken schonen</label>
     </div>
 
-    <label class="field-label">Regelmäßiger Zusatzsport (optional)</label>
+    <label class="field-label">Zusatzsport</label>
     <select id="${prefix}SportType" style="margin-bottom:8px;">
       <option value="" ${!p.sportType ? 'selected' : ''}>Kein regelmäßiger Zusatzsport</option>
       ${Object.entries(SCIENCE_RULES.sportIntegration).map(([k, s]) => `<option value="${k}" ${p.sportType === k ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}
     </select>
 
-    <label class="field-label">Feste Sporttage (optional)</label>
+    <label class="field-label">Sporttage</label>
     <div class="row" style="gap:6px;margin-bottom:8px;">
       ${WEEKDAYS.map((w) => `
         <label class="chip-check">
@@ -606,8 +612,7 @@ function openProfileManagerModal() {
   const mods = computePersonalProfileModifiers(u.profile);
 
   openModal(`
-    <h3 style="margin:0 0 6px;">👤 Nutzer-Profile (optional & lokal)</h3>
-    <p class="small muted" style="margin-top:0;">Ein Profil ist keine Pflicht – du kannst TrainFlow jederzeit mit Standardwerten nutzen oder beliebig viele Profile lokal trennen.</p>
+    <h3 style="margin:0 0 10px;">👤 Nutzer-Profile</h3>
 
     <div style="display:flex;flex-direction:column;gap:7px;margin-bottom:12px;">
       ${allUsers.map((usr) => {
@@ -660,8 +665,8 @@ function openEditProfileModal(profileId) {
   const canDeleteSeparate = Boolean(existing && Object.keys(rootState.profiles).length > 1);
 
   openModal(`
-    <h3 style="margin:0 0 6px;">${isNewSeparate ? 'Neues Profil anlegen' : (isUpgradingGuest ? 'Persönliches Profil anlegen (optional)' : `Profil bearbeiten: ${esc(displayProfileName(existing))}`)}</h3>
-    <p class="small muted" style="margin-top:0;">Alle Angaben sind freiwillig und bleiben 100 % lokal auf diesem Gerät. ${isUpgradingGuest ? 'Dein bestehender Plan und Verlauf bleiben dabei erhalten.' : ''}</p>
+    <h3 style="margin:0 0 4px;">${isNewSeparate ? 'Neues Profil' : (isUpgradingGuest ? 'Persönliches Profil' : `Profil: ${esc(displayProfileName(existing))}`)}</h3>
+    <p class="small muted" style="margin:0 0 10px;">Alle Angaben sind freiwillig und bleiben lokal.</p>
     ${renderProfileFormFields(p, 'ep')}
     <div class="row-between" style="margin-top:12px;">
       <div class="row" style="gap:6px;">
@@ -1604,12 +1609,22 @@ function confirmFinishWorkout() {
     }))
   });
 
+  const prevStreak = computeStreakStatus(u.plan, u.logs.slice(0, -1), u.settings);
+  const newStreak = computeStreakStatus(u.plan, u.logs, u.settings);
+
   u.activeSession = null;
   stopRestTimer();
   saveState();
   closeModal();
   render();
-  showToast('Training gespeichert!');
+
+  if (newStreak.currentTier.id !== prevStreak.currentTier.id && newStreak.currentStreak > 0) {
+    showToast(`${newStreak.currentTier.icon} Neues Badge freigeschaltet: ${newStreak.currentTier.label} (${newStreak.currentStreak} Wo. Streak)!`);
+  } else if (newStreak.thisWeekHit && !prevStreak.thisWeekHit) {
+    showToast(`${newStreak.currentTier.icon} Wochenziel geschafft! Streak: ${newStreak.currentStreak} Wo. in Folge!`);
+  } else {
+    showToast(`Training gespeichert! (${newStreak.thisWeekCount}/${newStreak.weeklyTarget} diese Woche)`);
+  }
 
   if (u.settings.autoBackup) {
     setTimeout(() => exportFullBackup(true), 350);
@@ -1638,11 +1653,25 @@ function render() {
 
   const userBtn = document.getElementById('userProfileBtn');
   if (userBtn) {
-    userBtn.textContent = u.isCustomProfile ? `👤 ${u.profile.name || 'Profil'}` : '👤 Profil (opt.)';
+    userBtn.textContent = u.isCustomProfile ? `👤 ${u.profile.name || 'Profil'}` : '👤 Profil';
     userBtn.classList.remove('hidden');
   }
 
   const analysis = analyzePlanScience(u.plan, u.logs, u.settings, u.profile);
+  const streak = analysis.streak || computeStreakStatus(u.plan, u.logs, u.settings);
+
+  const streakBtn = document.getElementById('streakHeaderBtn');
+  if (streakBtn) {
+    const showStreak = Boolean(u.plan || u.logs.length > 0);
+    streakBtn.classList.toggle('hidden', !showStreak);
+    if (showStreak) {
+      streakBtn.textContent = streak.currentStreak > 0
+        ? `${streak.currentTier.icon} ${streak.currentStreak} Wo.`
+        : `${streak.currentTier.icon} ${streak.thisWeekCount}/${streak.weeklyTarget}`;
+      streakBtn.classList.toggle('done', streak.thisWeekHit);
+      streakBtn.classList.toggle('active', !streak.thisWeekHit && streak.currentStreak > 0);
+    }
+  }
   const warnCount = analysis.tips.filter((t) => t.level === 'err' || t.level === 'warn' || t.level === 'ok').length;
   const badge = document.getElementById('tipsBadge');
   if (badge) {
@@ -1656,7 +1685,7 @@ function render() {
     return;
   }
 
-  if (currentTab === 'workout') main.innerHTML = renderWorkoutTab(u);
+  if (currentTab === 'workout') main.innerHTML = renderWorkoutTab(u, streak);
   else if (currentTab === 'plan') main.innerHTML = renderPlanTab(u);
   else if (currentTab === 'stats') main.innerHTML = renderStatsTab(u, analysis);
   else if (currentTab === 'tips') main.innerHTML = renderTipsTab(u, analysis);
@@ -1664,67 +1693,49 @@ function render() {
 }
 
 function renderStartScreen(u) {
-  const mods = computePersonalProfileModifiers(u.profile);
   return `
-    <div class="card" style="text-align:center;padding:22px 16px;">
-      <div style="width:56px;height:56px;margin:0 auto 10px;border-radius:16px;overflow:hidden;">
+    <div class="card" style="text-align:center;padding:18px 16px;">
+      <div style="width:54px;height:54px;margin:0 auto 10px;border-radius:15px;overflow:hidden;">
         <img src="./icon-192.png" alt="TrainFlow" style="width:100%;height:100%;display:block;" onerror="this.style.display='none'">
       </div>
-      <h2 style="margin:0 0 6px;font-size:1.3rem;">${u.isCustomProfile ? `Willkommen, ${esc(u.profile.name)}` : 'Willkommen bei TrainFlow'}</h2>
-      <p class="small muted" style="margin:0 auto;max-width:440px;">
-        100 % offline, ohne Login und direkt startklar – mit wissenschaftlicher Datenbank (${EXERCISES.length} Übungen) und optionalem Profil.
-      </p>
+      <h2 style="margin:0;font-size:1.28rem;">${u.isCustomProfile ? `Willkommen, ${esc(u.profile.name)}` : 'Willkommen bei TrainFlow'}</h2>
     </div>
 
-    <div style="display:flex;flex-direction:column;gap:10px;">
+    <div style="display:flex;flex-direction:column;gap:9px;">
       <button class="option-card" onclick="document.getElementById('hiddenExcelInput').click()">
         <div class="option-icon">📊</div>
-        <div>
-          <div style="font-weight:750;font-size:0.96rem;">Excel- oder CSV-Tabelle importieren</div>
-          <div class="small muted">Jedes Tabellenblatt wird als Trainingstag erkannt – inkl. DB-Matching & Plausibilitätscheck (offline).</div>
-        </div>
+        <div class="option-title">Excel- oder CSV-Tabelle importieren</div>
+        <span class="option-chevron">›</span>
       </button>
 
       <button class="option-card" onclick="openAssistantModal()">
         <div class="option-icon">🧬</div>
-        <div>
-          <div style="font-weight:750;font-size:0.96rem;">Wissenschaftlicher Plan-Assistent</div>
-          <div class="small muted">Ziel, Tage, Zeitbudget, Equipment & optional Sport angeben – direkt einen evidenzbasierten Plan erhalten.</div>
-        </div>
+        <div class="option-title">Plan-Assistent</div>
+        <span class="option-chevron">›</span>
       </button>
 
       <button class="option-card" onclick="startBlankPlan()">
         <div class="option-icon">✏️</div>
-        <div>
-          <div style="font-weight:750;font-size:0.96rem;">Eigenen Plan selbst anlegen</div>
-          <div class="small muted">Starte leer und wähle aus ${EXERCISES.length} hinterlegten Übungen oder eigenen Einträgen.</div>
-        </div>
+        <div class="option-title">Eigenen Plan anlegen</div>
+        <span class="option-chevron">›</span>
       </button>
 
       <button class="option-card" onclick="document.getElementById('hiddenJsonInput').click()">
         <div class="option-icon">📥</div>
-        <div>
-          <div style="font-weight:750;font-size:0.96rem;">Backup oder Plan-Vorlage (.json) laden</div>
-          <div class="small muted">Vorhandenes Backup wiederherstellen oder geteilte Plan-Datei öffnen.</div>
-        </div>
+        <div class="option-title">Backup oder Plan (.json) laden</div>
+        <span class="option-chevron">›</span>
       </button>
     </div>
 
     <div class="card" style="margin-top:12px;">
       ${u.isCustomProfile ? `
         <div class="row-between">
-          <div>
-            <div style="font-weight:700;font-size:0.88rem;">👤 Profil aktiv: ${esc(displayProfileName(u))}</div>
-            <div class="small muted">Volumen ×${mods.volumeFactor.toFixed(2).replace('.', ',')} · Pause ×${mods.restFactor.toFixed(2).replace('.', ',')} · Mind.-RIR ${mods.minRirFloor}</div>
-          </div>
+          <div style="font-weight:750;font-size:0.92rem;">👤 ${esc(displayProfileName(u))}</div>
           <button class="btn btn-sm" onclick="openProfileManagerModal()">Verwalten</button>
         </div>
       ` : `
         <div class="row-between">
-          <div>
-            <div style="font-weight:700;font-size:0.88rem;">👤 Persönliches Profil (optional)</div>
-            <div class="small muted">Nicht nötig zum Loslegen – ergänzt auf Wunsch Alter, Gewicht, Schlaf & Gelenkschutz für genauere Vorschläge.</div>
-          </div>
+          <div style="font-weight:750;font-size:0.92rem;">👤 Persönliches Profil</div>
           <button class="btn btn-sm" onclick="openEditProfileModal('${u.id}')">Anlegen</button>
         </div>
       `}
@@ -1732,17 +1743,14 @@ function renderStartScreen(u) {
 
     <div class="card">
       <div class="row-between">
-        <div>
-          <div style="font-weight:700;font-size:0.88rem;">Plan lieber am PC vorbereiten?</div>
-          <div class="small muted">Fertige CSV-Vorlage für Excel herunterladen.</div>
-        </div>
-        <button class="btn btn-sm" onclick="downloadCsvTemplate()">Vorlage (.csv)</button>
+        <div style="font-weight:750;font-size:0.92rem;">📋 Excel-Vorlage (.csv)</div>
+        <button class="btn btn-sm" onclick="downloadCsvTemplate()">Herunterladen</button>
       </div>
     </div>
   `;
 }
 
-function renderWorkoutTab(u) {
+function renderWorkoutTab(u, streak) {
   const info = getTodayScheduleInfo();
   const days = u.plan.days || [];
   const activeGoal = u.profile.goal || u.plan?.meta?.goal || 'hypertrophie';
@@ -1821,14 +1829,23 @@ function renderWorkoutTab(u) {
             ${bwEffectiveHint ? `<div class="small" style="margin-top:3px;color:var(--accent-text);">${esc(bwEffectiveHint)}</div>` : ''}
             ${lastPerf ? `<div class="small muted" style="margin-top:3px;">Letztes Mal (${lastPerf.date}): ${esc(lastPerf.summary)} ${uLabel}</div>` : ''}
             ${ex.note ? `<div class="small muted" style="margin-top:3px;font-style:italic;">${esc(ex.note)}</div>` : ''}
-            ${ex.cue ? `
-              <div style="margin-top:5px;">
-                <button class="btn btn-xs btn-ghost" style="padding:2px 6px;min-height:24px;color:var(--accent-text);" onclick="toggleSessionCue(${exIdx})">
-                  ${ex.showCue ? '▾ Technik-Hinweis ausblenden' : '▸ Technik-Hinweis anzeigen'}
-                </button>
-                ${ex.showCue ? `<div class="alert alert-info" style="margin:4px 0 0;padding:7px 10px;font-size:0.8rem;">${esc(ex.cue)}</div>` : ''}
-              </div>
-            ` : ''}
+            ${(ex.cue || (exIdx === 0 && Number(ex.sets[0]?.weight) >= 20 && ex.weightType !== 'time')) ? (() => {
+              const ramp = (exIdx === 0 && ex.weightType !== 'time') ? buildWarmupRamp(ex.sets[0]?.weight, u.profile) : [];
+              const rampStr = ramp.length ? ramp.map((r) => `${fmtNum(r.weight)}×${r.reps}`).join(' → ') : '';
+              return `
+                <div style="margin-top:5px;">
+                  <button class="btn btn-xs btn-ghost" style="padding:2px 6px;min-height:24px;color:var(--accent-text);" onclick="toggleSessionCue(${exIdx})">
+                    ${ex.showCue ? '▾ Technik & Aufwärmen ausblenden' : (rampStr ? '▸ Technik & Aufwärm-Rampe' : '▸ Technik-Hinweis')}
+                  </button>
+                  ${ex.showCue ? `
+                    <div class="alert alert-info" style="margin:4px 0 0;padding:7px 10px;font-size:0.8rem;">
+                      ${ex.cue ? `<div>${esc(ex.cue)}</div>` : ''}
+                      ${rampStr ? `<div style="margin-top:${ex.cue ? '4px' : '0'};"><strong>Aufwärmen:</strong> ${esc(rampStr)} ${uLabel}</div>` : ''}
+                    </div>
+                  ` : ''}
+                </div>
+              `;
+            })() : ''}
 
             <div style="display:grid;grid-template-columns:28px 1.35fr 0.95fr 44px;gap:6px;font-size:0.7rem;font-weight:700;color:var(--muted);margin-top:8px;padding-bottom:3px;">
               <div style="text-align:center;">Satz</div>
@@ -1881,7 +1898,14 @@ function renderWorkoutTab(u) {
   return `
     <div class="card">
       <div>
-        <span class="badge badge-accent">${esc(info.weekdayName)}${u.isCustomProfile && u.profile.name ? ` • ${esc(u.profile.name)}` : ''}</span>
+        <div class="row-between" style="gap:6px;">
+          <span class="badge badge-accent">${esc(info.weekdayName)}${u.isCustomProfile && u.profile.name ? ` • ${esc(u.profile.name)}` : ''}</span>
+          ${streak ? `
+            <button class="streak-pill ${streak.thisWeekHit ? 'done' : (streak.currentStreak > 0 ? 'active' : '')}" onclick="openStreakModal()">
+              ${streak.currentTier.icon} ${streak.currentStreak > 0 ? `${streak.currentStreak} Wo. · ` : ''}${streak.thisWeekCount}/${streak.weeklyTarget} Woche
+            </button>
+          ` : ''}
+        </div>
         <h2 style="margin:6px 0 4px;font-size:1.22rem;">
           ${suggestedDay ? `Heute vorgeschlagen: ${esc(suggestedDay.name)}` : (entry.type === 'sport' ? `Heute: ${esc(entry.label || 'Zusatzsport')}` : 'Heute: Ruhetag')}
         </h2>
@@ -1901,10 +1925,7 @@ function renderWorkoutTab(u) {
 
     <div class="card">
       <div class="card-header">
-        <div>
-          <h3 class="card-title">Anderen Tag wählen</h3>
-          <p class="card-sub">Tippe einen beliebigen Trainingstag an, um ihn heute zu absolvieren.</p>
-        </div>
+        <h3 class="card-title">Anderen Tag wählen</h3>
       </div>
       ${days.length ? `
         <div style="display:flex;flex-direction:column;gap:8px;">
@@ -1956,10 +1977,7 @@ function renderPlanTab(u) {
 
     <div class="card">
       <div class="card-header">
-        <div>
-          <h3 class="card-title">Wochenplan (feste Wochentage)</h3>
-          <p class="card-sub">Bestimmt den automatischen Tagesvorschlag – im Studio jederzeit tauschbar.</p>
-        </div>
+        <h3 class="card-title">Wochenplan</h3>
       </div>
       ${WEEKDAYS.map((w) => {
         const cur = sched[w.idx] || { type: 'rest' };
@@ -2137,8 +2155,24 @@ function renderStatsTab(u, analysis) {
 
   const totalLoggedVol = u.logs.reduce((a, l) => a + (Number(l.totalVolume) || 0), 0);
   const b = analysis.balance;
+  const st = analysis.streak || computeStreakStatus(u.plan, u.logs, u.settings);
+  const weekPct = Math.min(100, Math.round((st.thisWeekCount / Math.max(1, st.weeklyTarget)) * 100));
 
   return `
+    <div class="card" style="cursor:pointer;" onclick="openStreakModal()">
+      <div class="row-between">
+        <div class="row" style="gap:10px;">
+          <div style="font-size:1.8rem;line-height:1;">${st.currentTier.icon}</div>
+          <div>
+            <div style="font-weight:800;font-size:1rem;">${st.currentStreak} Wochen-Streak · ${esc(st.currentTier.label)}</div>
+            <div class="small muted">Diese Woche: ${st.thisWeekCount}/${st.weeklyTarget} • Rekord: ${st.bestStreak} Wo.${st.jokerAvailable ? ' • 🛡️ Joker bereit' : ''}</div>
+          </div>
+        </div>
+        <span class="badge badge-accent">Badges ›</span>
+      </div>
+      <div class="progress-wrap"><div class="progress-bar" style="width:${weekPct}%;background:${st.thisWeekHit ? 'var(--ok)' : 'var(--accent)'};"></div></div>
+    </div>
+
     <div class="grid-4" style="margin-bottom:12px;">
       <div class="kpi-card"><div class="kpi-label">Einheiten</div><div class="kpi-val">${u.logs.length}</div></div>
       <div class="kpi-card"><div class="kpi-label">Sätze / Plan</div><div class="kpi-val">${weeklySets}</div></div>
@@ -2148,10 +2182,7 @@ function renderStatsTab(u, analysis) {
 
     <div class="card">
       <div class="card-header">
-        <div>
-          <h3 class="card-title">Fortschritt pro Übung</h3>
-          <p class="card-sub">Entwicklung aus deinen abgeschlossenen Trainings-Logs.</p>
-        </div>
+        <h3 class="card-title">Fortschritt pro Übung</h3>
         ${relStrength ? `<span class="badge badge-accent">Relativkraft: ${relStrength.toFixed(2).replace('.', ',')} × BW</span>` : ''}
       </div>
       <select onchange="setStatsEx(this.value)" style="margin-bottom:8px;">
@@ -2167,10 +2198,7 @@ function renderStatsTab(u, analysis) {
 
     <div class="card">
       <div class="row-between" style="margin-bottom:8px;">
-        <div>
-          <h3 class="card-title">Wochenvolumen</h3>
-          <p class="card-sub">Fraktionale Zonen (MEV / MAV / MRV) oder direkte Sätze.</p>
-        </div>
+        <h3 class="card-title">Wochenvolumen</h3>
         <div class="row" style="gap:4px;">
           <button class="step-chip ${statsVolMode === 'fractional' ? 'active' : ''}" onclick="setStatsVolMode('fractional')">Fraktional</button>
           <button class="step-chip ${statsVolMode === 'direct' ? 'active' : ''}" onclick="setStatsVolMode('direct')">Direkt</button>
@@ -2227,19 +2255,32 @@ function renderStatsTab(u, analysis) {
 function renderTipsTab(u, analysis) {
   const tips = analysis.tips || [];
   const mods = analysis.modifiers || computePersonalProfileModifiers(u.profile);
+  const g = analysis.guidance;
+  const ergo = SCIENCE_RULES.ergogenicsAndRecovery || {};
   const refs = SCIENCE_RULES.evidenceReferences || [];
+  const studyCats = [
+    { id: 'all', label: `Alle (${refs.length})` },
+    { id: 'volumen_kraft', label: 'Volumen & Kraft' },
+    { id: 'biomechanik', label: 'Biomechanik' },
+    { id: 'pausen_tempo', label: 'Pausen & Tempo' },
+    { id: 'erholung_sport', label: 'Erholung & Sport' },
+    { id: 'ernaehrung_supps', label: 'Ernährung & Supps' },
+    { id: 'profil_demografie', label: 'Profil' },
+    { id: 'gewohnheit_streak', label: 'Gewohnheit & Streak' }
+  ];
+  const q = studySearch.trim().toLowerCase();
+  const filteredRefs = refs.filter((r) => {
+    if (studyFilter !== 'all' && r.category !== studyFilter) return false;
+    if (!q) return true;
+    const hay = `${r.topic} ${r.authors} ${r.journal || ''} ${r.region || ''} ${r.takeaway}`.toLowerCase();
+    return hay.includes(q);
+  });
+
   return `
     <div class="card">
       <div class="row-between">
-        <div>
-          <h2 class="card-title">${u.isCustomProfile ? `Vorschläge für ${esc(displayProfileName(u))}` : 'Evidenzbasierte Verbesserungsvorschläge'}</h2>
-          <p class="card-sub">
-            ${u.isCustomProfile
-              ? '100 % lokal auf dein Profil, deine fraktionalen Volumen-Zonen und deine Logs zugeschnitten.'
-              : '100 % lokale Auswertung mit neutralen Standardwerten (optional über ein Profil feiner anpassbar).'}
-          </p>
-        </div>
-        <button class="btn btn-xs" onclick="openEditProfileModal('${u.id}')">${u.isCustomProfile ? 'Profil anpassen' : 'Profil (opt.)'}</button>
+        <h2 class="card-title">${u.isCustomProfile ? `Vorschläge für ${esc(displayProfileName(u))}` : 'Verbesserungsvorschläge'}</h2>
+        <button class="btn btn-xs" onclick="openEditProfileModal('${u.id}')">${u.isCustomProfile ? 'Profil anpassen' : 'Profil'}</button>
       </div>
       <div class="row" style="gap:6px;margin-top:8px;">
         <span class="badge badge-accent">Level: ${esc(u.profile.level)}</span>
@@ -2267,20 +2308,61 @@ function renderTipsTab(u, analysis) {
       </div>
     `}
 
-    <div class="card">
-      <details>
-        <summary style="font-weight:750;cursor:pointer;font-size:0.94rem;">📚 Wissenschaftliche Grundlagen & Quellen (${refs.length})</summary>
-        <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px;">
-          ${refs.map((r) => `
-            <div style="padding:8px 10px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border-soft);font-size:0.82rem;">
-              <div class="row-between" style="margin-bottom:2px;">
-                <strong>${esc(r.topic)}</strong>
-                <span class="badge">${esc(r.year)}</span>
-              </div>
-              <div class="muted" style="font-size:0.75rem;margin-bottom:3px;">${esc(r.authors)}</div>
-              <div>${esc(r.takeaway)}</div>
+    ${g ? `
+      <div class="card">
+        <details>
+          <summary style="font-weight:750;cursor:pointer;font-size:0.94rem;">🍽️ Richtwerte: Ernährung, Supps, Schlaf & Tempo</summary>
+          <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px;font-size:0.83rem;">
+            <div style="padding:8px 10px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border-soft);">
+              <strong>Protein (Morton et al. 2018):</strong>
+              ${g.proteinGramsDay
+                ? `<strong>${g.proteinGramsDay[0]}–${g.proteinGramsDay[1]} g/Tag</strong> (${fmtNum(g.proteinPerKg[0])}–${fmtNum(g.proteinPerKg[1])} g/kg bei ${fmtNum(u.profile.weightKg)} kg)`
+                : `<strong>${fmtNum(g.proteinPerKg[0])}–${fmtNum(g.proteinPerKg[1])} g/kg/Tag</strong>`}
+              · ~${g.proteinPerMealG[0]}–${g.proteinPerMealG[1]} g je Mahlzeit.
             </div>
-          `).join('')}
+            ${ergo.creatine ? `<div style="padding:8px 10px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border-soft);">${esc(ergo.creatine.summary)}</div>` : ''}
+            ${ergo.caffeine ? `<div style="padding:8px 10px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border-soft);">${esc(ergo.caffeine.summary)}</div>` : ''}
+            <div style="padding:8px 10px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border-soft);">
+              <strong>Bewegungstempo (Wilk et al. 2021):</strong> ${esc(g.tempo.summary)}.
+            </div>
+            <div style="padding:8px 10px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border-soft);">
+              <strong>Aufwärm-Rampe (Iversen et al. 2021):</strong> ${g.warmup.map((w) => `${Math.round(w.pct * 100)} % × ${w.reps}`).join(' → ')}.
+            </div>
+            <div style="padding:8px 10px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border-soft);">
+              <strong>Schlaf (Knowles et al. 2018):</strong> Ziel <strong>${g.sleepHours[0]}–${g.sleepHours[1]} h/Nacht</strong>.
+            </div>
+            ${ergo.stretchingNote ? `<div style="padding:8px 10px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border-soft);">${esc(ergo.stretchingNote.summary)}</div>` : ''}
+            ${ergo.coldWaterWarning ? `<div style="padding:8px 10px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border-soft);">${esc(ergo.coldWaterWarning.summary)}</div>` : ''}
+          </div>
+        </details>
+      </div>
+    ` : ''}
+
+    <div class="card">
+      <details ${(studyFilter !== 'all' || studySearch) ? 'open' : ''}>
+        <summary style="font-weight:750;cursor:pointer;font-size:0.94rem;">📚 Internationale Studien-Datenbank (${refs.length} Quellen)</summary>
+        <input id="studySearchInput" value="${esc(studySearch)}" placeholder="Suche z. B. Kreatin, Knie, Schlaf, Wade, Japan …" onchange="setStudySearch(this.value)" style="margin-top:10px;margin-bottom:8px;" />
+        <div class="row" style="gap:5px;margin-bottom:10px;">
+          ${studyCats.map((c) => `<button class="step-chip ${studyFilter === c.id ? 'active' : ''}" onclick="setStudyFilter('${c.id}')">${esc(c.label)}</button>`).join('')}
+        </div>
+        <div class="small muted" style="margin-bottom:8px;">${filteredRefs.length} von ${refs.length} Studien angezeigt</div>
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          ${filteredRefs.length ? filteredRefs.map((r) => `
+            <div style="padding:9px 10px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border-soft);font-size:0.82rem;">
+              <div class="row-between" style="margin-bottom:3px;">
+                <strong>${esc(r.topic)}</strong>
+                <div class="row" style="gap:4px;">
+                  <span class="badge badge-sky">${esc(evidenceLabel(r.level))}</span>
+                  <span class="badge">${esc(r.year)}</span>
+                </div>
+              </div>
+              <div class="muted" style="font-size:0.74rem;margin-bottom:4px;">
+                ${esc(r.authors)} · <em>${esc(r.journal || '')}</em>${r.region ? ` · ${esc(r.region)}` : ''}${r.sampleInfo ? ` · ${esc(r.sampleInfo)}` : ''}
+              </div>
+              <div>${esc(r.takeaway)}</div>
+              ${r.doi ? `<div class="muted" style="font-size:0.7rem;margin-top:4px;">DOI: ${esc(r.doi)}</div>` : ''}
+            </div>
+          `).join('') : `<div class="small muted">Keine Studien für „${esc(studySearch)}“ gefunden.</div>`}
         </div>
       </details>
     </div>
@@ -2315,10 +2397,7 @@ function renderSettingsTab(u) {
         <button class="btn btn-sm btn-block" onclick="openProfileManagerModal()">Profile verwalten / wechseln (${profileCount} lokal)</button>
       ` : `
         <div class="row-between" style="margin-bottom:8px;">
-          <div>
-            <h2 class="card-title">👤 Persönliches Profil (optional)</h2>
-            <p class="card-sub">Aktuell laufen neutrale Standardwerte. Lege optional persönliche Daten für genauere Empfehlungen an.</p>
-          </div>
+          <h2 class="card-title">👤 Persönliches Profil</h2>
           <button class="btn btn-sm btn-primary" onclick="openEditProfileModal('${u.id}')">Anlegen</button>
         </div>
         <div class="grid-2" style="margin-top:8px;">
@@ -2352,46 +2431,36 @@ function renderSettingsTab(u) {
 
       <label class="checkbox-row" style="border-top:1px solid var(--border-soft);">
         <input type="checkbox" ${u.settings.smartRest ? 'checked' : ''} onchange="updateBoolSetting('smartRest', this.checked)" />
-        <div>
-          <div style="font-weight:700;font-size:0.88rem;">Intelligenter Pausentimer je Übung</div>
-          <div class="small muted">Berechnet Satzpausen automatisch anhand von Ziel, Übungsermüdung und ggf. Profil.</div>
-        </div>
+        <div style="font-weight:700;font-size:0.88rem;">Intelligenter Pausentimer je Übung</div>
       </label>
 
       <label class="checkbox-row">
         <input type="checkbox" ${u.settings.autoBackup ? 'checked' : ''} onchange="updateBoolSetting('autoBackup', this.checked)" />
-        <div>
-          <div style="font-weight:700;font-size:0.88rem;">Auto-Sicherung nach jedem Training (.json)</div>
-          <div class="small muted">Stößt beim Abschließen automatisch einen Backup-Download an (zusätzlich zum lokalen Speicher).</div>
-        </div>
+        <div style="font-weight:700;font-size:0.88rem;">Auto-Sicherung nach jedem Training (.json)</div>
       </label>
 
       <label class="checkbox-row" style="border-bottom:none;">
         <input type="checkbox" ${u.settings.soundEnabled ? 'checked' : ''} onchange="updateBoolSetting('soundEnabled', this.checked)" />
-        <div>
-          <div style="font-weight:700;font-size:0.88rem;">Ton & Vibration bei Pausentimer-Ende</div>
-          <div class="small muted">Kurzes Signal, sobald die Satzpause abgelaufen ist.</div>
-        </div>
+        <div style="font-weight:700;font-size:0.88rem;">Ton & Vibration bei Pausentimer-Ende</div>
       </label>
     </div>
 
     <div class="card">
-      <h3 class="card-title" style="margin-bottom:8px;">Plan teilen & Backups</h3>
-      <p class="small muted" style="margin-top:0;">Plan-Vorlagen und Share-Links enthalten <strong>niemals</strong> deine Profildaten oder Trainingslogs.</p>
+      <h3 class="card-title" style="margin-bottom:10px;">Plan teilen & Backups</h3>
       <div style="display:flex;flex-direction:column;gap:8px;">
-        ${u.plan ? `<button class="btn btn-primary" onclick="copyShareLink()">🔗 Plan als Link teilen (anonym, ohne Logs)</button>` : ''}
-        ${u.plan ? `<button class="btn" onclick="exportPlanTemplateJson()">📄 Plan-Vorlage exportieren (.json)</button>` : ''}
-        <button class="btn" onclick="exportFullBackup(false)">💾 Voll-Backup sichern (.json)</button>
-        <button class="btn" onclick="exportLogsCsv()">📈 Trainingsverlauf als Excel-CSV</button>
-        <button class="btn" onclick="document.getElementById('hiddenJsonInput').click()">📥 Backup oder Plan (.json) laden</button>
-        <button class="btn" onclick="document.getElementById('hiddenExcelInput').click()">📊 Neuen Plan aus Excel/CSV importieren</button>
-        <button class="btn" onclick="downloadCsvTemplate()">📋 Leere Excel-Vorlage (.csv)</button>
+        ${u.plan ? `<button class="btn btn-primary" onclick="copyShareLink()">🔗 Plan als Link teilen</button>` : ''}
+        ${u.plan ? `<button class="btn" onclick="exportPlanTemplateJson()">📄 Plan-Vorlage (.json)</button>` : ''}
+        <button class="btn" onclick="exportFullBackup(false)">💾 Voll-Backup (.json)</button>
+        <button class="btn" onclick="exportLogsCsv()">📈 Trainingsverlauf (.csv)</button>
+        <button class="btn" onclick="document.getElementById('hiddenJsonInput').click()">📥 Backup / Plan (.json) laden</button>
+        <button class="btn" onclick="document.getElementById('hiddenExcelInput').click()">📊 Excel / CSV importieren</button>
+        <button class="btn" onclick="downloadCsvTemplate()">📋 Excel-Vorlage (.csv)</button>
       </div>
       ${u.settings.lastBackupAt ? `<div class="small muted" style="margin-top:10px;">Letztes Datei-Backup: ${u.settings.lastBackupAt.slice(0, 16).replace('T', ' ')}</div>` : ''}
     </div>
 
     <div class="card">
-      <h3 class="card-title" style="margin-bottom:6px;">TrainFlow PWA v3.1</h3>
+      <h3 class="card-title" style="margin-bottom:6px;">TrainFlow PWA v3.4</h3>
       <div class="small muted">
         Datenbank: ${EXERCISES.length} Übungen · ${Object.keys(SCIENCE_RULES.movementPatterns).length} Muster · ${SCIENCE_RULES.evidenceReferences.length} Studien-Referenzen.<br/>
         • <strong>Android (Chrome):</strong> „App installieren“ oder Menü (⋮) → <em>App installieren</em>.<br/>
@@ -2556,15 +2625,12 @@ function openAssistantModal() {
   const sDays = p.sportDays || [];
 
   openModal(`
-    <h3 style="margin:0 0 6px;">🧬 Wissenschaftlicher Plan-Assistent</h3>
+    <h3 style="margin:0 0 10px;">🧬 Plan-Assistent</h3>
     ${u.isCustomProfile ? `
       <div class="alert alert-info" style="font-size:0.8rem;">
-        Vorbefüllt aus dem Profil <strong>${esc(displayProfileName(u))}</strong>:
-        Volumen ×${mods.volumeFactor.toFixed(2).replace('.', ',')} · Pause ×${mods.restFactor.toFixed(2).replace('.', ',')} · Mind.-RIR ${mods.minRirFloor}${p.heightCm ? ` · ${p.heightCm} cm` : ''}.
+        Profil aktiv: <strong>${esc(displayProfileName(u))}</strong> (Volumen ×${mods.volumeFactor.toFixed(2).replace('.', ',')} · Pause ×${mods.restFactor.toFixed(2).replace('.', ',')})
       </div>
-    ` : `
-      <p class="small muted" style="margin-top:0;">Erstellt deinen Plan dynamisch aus ${EXERCISES.length} Übungen, fraktionalen Volumen-Zonen und Sport-Regeln (ohne Profil mit neutralen Standardwerten).</p>
-    `}
+    ` : ''}
 
     <div class="grid-2" style="margin-bottom:10px;">
       <div>
@@ -2631,20 +2697,20 @@ function openAssistantModal() {
       </div>
     </div>
 
-    <label class="field-label">Gelenk-Schonung (optional)</label>
+    <label class="field-label">Gelenk-Schonung</label>
     <div class="row" style="gap:6px;margin-bottom:10px;">
       <label class="chip-check"><input type="checkbox" class="ast-joint-cb" value="shoulder" ${joints.includes('shoulder') ? 'checked' : ''} /> Schulter</label>
       <label class="chip-check"><input type="checkbox" class="ast-joint-cb" value="knee" ${joints.includes('knee') ? 'checked' : ''} /> Knie</label>
       <label class="chip-check"><input type="checkbox" class="ast-joint-cb" value="lowerBack" ${joints.includes('lowerBack') ? 'checked' : ''} /> Unterer Rücken</label>
     </div>
 
-    <label class="field-label">Zusatzsport-Profil (optional)</label>
+    <label class="field-label">Zusatzsport</label>
     <select id="astSportType" style="margin-bottom:8px;">
       <option value="" ${!p.sportType ? 'selected' : ''}>Kein fester Zusatzsport</option>
       ${Object.entries(SCIENCE_RULES.sportIntegration).map(([k, s]) => `<option value="${k}" ${k === p.sportType ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}
     </select>
 
-    <label class="field-label">Feste Zusatzsport-Tage (optional)</label>
+    <label class="field-label">Sporttage</label>
     <div class="row" style="gap:6px;margin-bottom:14px;">
       ${WEEKDAYS.map((w) => `
         <label class="chip-check">
@@ -3056,6 +3122,100 @@ function toggleSmartRest() { const u = getActiveUser(); u.settings.smartRest = !
 function setStatsEx(val) { selectedStatsEx = val; render(); }
 function setStatsMetric(m) { statsMetric = m; render(); }
 function setStatsVolMode(m) { statsVolMode = m; render(); }
+function setStudyFilter(cat) { studyFilter = cat; render(); }
+function setStudySearch(val) { studySearch = String(val || ''); render(); }
+function updateStreakWeeklyTarget(val) {
+  const u = getActiveUser();
+  u.settings.streakWeeklyTarget = val === 'auto' ? null : Math.max(1, Math.min(7, Number(val)));
+  saveState();
+  openStreakModal();
+  render();
+  showToast('Streak-Wochenziel aktualisiert');
+}
+
+function openStreakModal() {
+  const u = getActiveUser();
+  const st = computeStreakStatus(u.plan, u.logs, u.settings);
+  const weekPct = Math.min(100, Math.round((st.thisWeekCount / Math.max(1, st.weeklyTarget)) * 100));
+  const curTargetSel = u.settings.streakWeeklyTarget ? String(u.settings.streakWeeklyTarget) : 'auto';
+
+  openModal(`
+    <div style="text-align:center;padding:4px 0 10px;">
+      <div style="font-size:2.6rem;line-height:1;">${st.currentTier.icon}</div>
+      <h3 style="margin:6px 0 2px;font-size:1.25rem;">${st.currentStreak} Wochen-Streak</h3>
+      <div class="row" style="justify-content:center;gap:6px;">
+        <span class="badge badge-accent">${esc(st.currentTier.label)}</span>
+        <span class="badge">Rekord: ${st.bestStreak} Wo.</span>
+        <span class="badge">${st.totalLogs} Einheiten</span>
+      </div>
+    </div>
+
+    <div class="kpi-card" style="margin-bottom:10px;">
+      <div class="row-between">
+        <span style="font-weight:750;font-size:0.86rem;">Aktuelle Woche (Mo–So)</span>
+        <span class="badge ${st.thisWeekHit ? 'badge-ok' : 'badge-accent'}">${st.thisWeekCount} / ${st.weeklyTarget} Einheiten</span>
+      </div>
+      <div class="progress-wrap"><div class="progress-bar" style="width:${weekPct}%;background:${st.thisWeekHit ? 'var(--ok)' : 'var(--accent)'};"></div></div>
+      <div class="small muted" style="margin-top:6px;">
+        ${st.thisWeekHit
+          ? 'Wochenziel erreicht – dein Streak ist für diese Woche gesichert!'
+          : `Noch ${st.remainingThisWeek} Einheit(en) diese Woche für deinen Streak.`}
+        ${st.nextTier ? ` · Noch ${st.weeksToNextTier} Wo. bis ${st.nextTier.icon} ${esc(st.nextTier.label)}.` : ''}
+      </div>
+      <div class="week-dots">
+        ${st.recentWeeks.map((w, i) => `
+          <div class="week-dot ${w.hit ? 'hit' : (w.jokerUsed ? 'joker' : '')} ${w.isCurrent ? 'cur' : ''}">
+            <div>${w.isCurrent ? 'Jetzt' : `-${5 - i}W`}</div>
+            <div>${w.hit ? '✓' : (w.jokerUsed ? '🛡️' : `${w.count}/${st.weeklyTarget}`)}</div>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+
+    <div class="alert ${st.jokerSavedLastWeek ? 'alert-ok' : 'alert-info'}" style="font-size:0.8rem;">
+      <strong>🛡️ Erholungs-Joker:</strong>
+      ${st.jokerSavedLastWeek
+        ? 'Hat deinen Streak letzte Woche automatisch geschützt!'
+        : (st.jokerAvailable
+            ? 'Aktiv bereit – 1 Urlaubs- oder Erholungswoche bricht deinen Streak nicht (Lally et al. 2010).'
+            : 'Wird nach 3 erfolgreichen Wochen in Folge automatisch freigeschaltet.')}
+    </div>
+
+    <div style="margin-bottom:12px;">
+      <label class="field-label">Wochenziel für Streak</label>
+      <select onchange="updateStreakWeeklyTarget(this.value)">
+        <option value="auto" ${curTargetSel === 'auto' ? 'selected' : ''}>Automatisch aus Wochenplan (${st.weeklyTarget}×/Woche)</option>
+        ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${curTargetSel === String(n) ? 'selected' : ''}>${n} Einheit${n > 1 ? 'en' : ''} / Woche</option>`).join('')}
+      </select>
+    </div>
+
+    <div style="font-weight:750;font-size:0.86rem;margin-bottom:6px;">Streak-Badges</div>
+    <div class="badge-grid" style="margin-bottom:12px;">
+      ${st.tiers.filter((t) => t.minWeeks > 0).map((t) => `
+        <div class="trophy-card ${t.unlocked ? 'unlocked' : 'locked'}">
+          <div style="font-size:1.4rem;line-height:1.1;">${t.icon}</div>
+          <div style="font-weight:750;font-size:0.8rem;margin-top:3px;">${esc(t.label)}</div>
+          <div class="small muted" style="font-size:0.7rem;">ab ${t.minWeeks} Wo.</div>
+        </div>
+      `).join('')}
+    </div>
+
+    <div style="font-weight:750;font-size:0.86rem;margin-bottom:6px;">Meilensteine</div>
+    <div class="badge-grid" style="margin-bottom:12px;">
+      ${st.milestones.map((ms) => `
+        <div class="trophy-card ${ms.unlocked ? 'unlocked' : 'locked'}">
+          <div style="font-size:1.3rem;line-height:1.1;">${ms.icon}</div>
+          <div style="font-weight:750;font-size:0.78rem;margin-top:3px;">${esc(ms.label)}</div>
+          <div class="small muted" style="font-size:0.68rem;">${ms.unlocked ? 'Freigeschaltet ✓' : `${ms.progress} %`}</div>
+        </div>
+      `).join('')}
+    </div>
+
+    <div class="row" style="justify-content:flex-end;">
+      <button class="btn btn-primary" onclick="closeModal()">Schließen</button>
+    </div>
+  `);
+}
 function updateQuickProfileField(key, val) { const u = getActiveUser(); u.profile[key] = val; saveState(); render(); showToast('Einstellung aktualisiert'); }
 function updateBoolSetting(key, val) { const u = getActiveUser(); u.settings[key] = Boolean(val); saveState(); showToast('Einstellung gespeichert'); }
 
@@ -3091,7 +3251,7 @@ Object.assign(window, {
   openEditExerciseModal, fillFromDbPicker, saveExerciseModal, deleteExercise, movePlanEx,
   viewLogDetails, deleteLog,
   setTheme, setWeightStep, setRestPreset, toggleSmartRest,
-  setStatsEx, setStatsMetric, setStatsVolMode,
+  setStatsEx, setStatsMetric, setStatsVolMode, setStudyFilter, setStudySearch, openStreakModal, updateStreakWeeklyTarget,
   updateQuickProfileField, updateBoolSetting, resetAllData
 });
 
