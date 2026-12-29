@@ -1,16 +1,16 @@
 /**
- * TrainFlow – Wissenschaftliche Regel- & Wissensdatenbank (v1.0.0)
+ * TrainFlow – Wissenschaftliche Regel- & Wissensdatenbank (v1.1.0)
  * 100 % offline, ohne externe Abhängigkeiten, native ES-Module.
- * Unterscheidet transparent zwischen Meta-Analysen, Reviews und Praxis-Heuristiken.
+ * Inkl. evidenzbasierter Nutzer-Personalisierung (Alter, Geschlecht/Profil, Körpergewicht, Größe, Erholung, Fokus).
  */
 
 export const SCIENCE_RULES = {
   "meta": {
     "schemaVersion": 1,
-    "dbVersion": "1.0.0",
+    "dbVersion": "1.1.0",
     "language": "de",
     "lastReviewed": "2026-12",
-    "scope": "Evidenzbasierte Trainingslogik für Hypertrophie, Maximalkraft, Athletik und Plan-Analyse (keine medizinische Beratung)."
+    "scope": "Evidenzbasierte, nutzerpersonalisierte Trainingslogik für Hypertrophie, Maximalkraft, Athletik und Plan-Analyse (keine medizinische Beratung)."
   },
   "fractionalCounting": {
     "primary": 1.0,
@@ -1227,36 +1227,336 @@ export const SCIENCE_RULES = {
       "level": "meta-analysis",
       "topic": "Übungsreihenfolge & Frequenz",
       "takeaway": "Übungen am Beginn einer Einheit zeigen signifikant größere Kraftzuwächse; Prioritätsübungen gehören daher an den Anfang."
+    },
+    {
+      "id": "roberts2020",
+      "authors": "Roberts, Nuckols, Krieger",
+      "year": 2020,
+      "level": "meta-analysis",
+      "topic": "Geschlechtsunterschiede bei Kraft & Hypertrophie",
+      "takeaway": "Relative Muskelaufbau- und Unterkörper-Kraftzuwächse sind bei Frauen und Männern nahezu identisch; Frauen zeigen im Schnitt höhere Ermüdungsresistenz bei submaximalen Sätzen und profitieren im Oberkörper von feineren Gewichtsschritten."
+    },
+    {
+      "id": "fragala2019",
+      "authors": "Fragala, Cadore, Dorgo et al. (NSCA Position Statement)",
+      "year": 2019,
+      "level": "systematic-review",
+      "topic": "Krafttraining im mittleren & höheren Alter (40+/55+)",
+      "takeaway": "Strukturiertes Krafttraining erhält Muskelmasse, Knochendichte und Leistungsfähigkeit effektiv; Fokus auf gründliches Aufwärmen, hohe Bewegungsqualität (2–3 RIR) und angepasste Erholungszeiten."
+    },
+    {
+      "id": "knowles2018",
+      "authors": "Knowles, Drinkwater, Urwin, Lamon, Aisbett",
+      "year": 2018,
+      "level": "systematic-review",
+      "topic": "Schlaf, Alltagsstress & Trainingsanpassung",
+      "takeaway": "Unzureichender Schlaf (<6,5 h) und hoher Stress beeinträchtigen Kraftleistung und Erholungskapazität – reduziertes Volumen und etwas mehr RIR halten den Fortschritt stabil."
     }
-  ]
+  ],
+  "userPersonalization": {
+    "ageBrackets": {
+      "under_20": {
+        "label": "Unter 20 Jahre",
+        "minAge": 12,
+        "maxAge": 19,
+        "volumeFactor": 0.92,
+        "restFactor": 1.0,
+        "minRirFloor": 2,
+        "warmupNote": "Saubere Technik und kontrollierte Ausführung vor Maximalgewichten (mind. 2 RIR).",
+        "evidenceLevel": "systematic-review",
+        "rationale": "Im Jugend-/Spätjugendalter bringen saubere Bewegungsmuster und submaximale Lasten (2–3 RIR) hohe Anpassungen bei minimalem Überlastungsrisiko."
+      },
+      "20_39": {
+        "label": "20–39 Jahre",
+        "minAge": 20,
+        "maxAge": 39,
+        "volumeFactor": 1.0,
+        "restFactor": 1.0,
+        "minRirFloor": 1,
+        "warmupNote": "1–2 gezielte Aufwärmsätze bei den ersten Grundübungen reichen meist aus.",
+        "evidenceLevel": "meta-analysis",
+        "rationale": "Referenzbereich für Standard-Volumen-Landmarks (MV/MEV/MAV/MRV) und Regenerationszeiten."
+      },
+      "40_54": {
+        "label": "40–54 Jahre",
+        "minAge": 40,
+        "maxAge": 54,
+        "volumeFactor": 0.92,
+        "restFactor": 1.05,
+        "minRirFloor": 1,
+        "warmupNote": "2–3 progressive Aufwärmsätze einplanen; kontrollierte Exzentrik schützt Sehnen und Gelenke.",
+        "evidenceLevel": "systematic-review",
+        "rationale": "Sehnen- und Bindegewebsregeneration verläuft ab ~40 oft etwas langsamer; leicht reduziertes MRV und konstante Technik (1–3 RIR statt dauerhaftem Muskelversagen) halten die Kontinuität hoch."
+      },
+      "55_plus": {
+        "label": "55+ Jahre",
+        "minAge": 55,
+        "maxAge": 120,
+        "volumeFactor": 0.85,
+        "restFactor": 1.1,
+        "minRirFloor": 2,
+        "warmupNote": "Gründliches Aufwärmen, volle Gelenkkontrolle und zügige konzentrische Phase für Muskelerhalt & Knochendichte.",
+        "evidenceLevel": "systematic-review",
+        "rationale": "Krafttraining wirkt altersbedingtem Muskel- und Knochendichteverlust hochwirksam entgegen (Fragala et al. 2019); moderateres Volumen bei hoher Satzqualität (2–3 RIR) und längerer Regeneration ist optimal."
+      }
+    },
+    "sexProfiles": {
+      "female": {
+        "label": "Weiblich",
+        "restFactor": 0.88,
+        "upperIncrementKg": 1.25,
+        "lowerIncrementKg": 2.5,
+        "evidenceLevel": "meta-analysis",
+        "rationale": "Relative Muskel- und Kraftzuwächse sind geschlechtsübergreifend vergleichbar (Roberts et al. 2020). Im Schnitt zeigt sich bei submaximalen Lasten eine etwas höhere Ermüdungsresistenz (oft ~10–15 % kürzere Satzpausen möglich) sowie Vorteil durch feinere Gewichtssteigerungen im Oberkörper."
+      },
+      "male": {
+        "label": "Männlich",
+        "restFactor": 1.0,
+        "upperIncrementKg": 2.5,
+        "lowerIncrementKg": 5.0,
+        "evidenceLevel": "meta-analysis",
+        "rationale": "Standard-Pausenzeiten und übliche Gewichtssteigerungen bei höheren absoluten Oberkörperlasten (bei kleinen Isolationen dennoch feiner steigern)."
+      },
+      "neutral": {
+        "label": "Keine Angabe / Neutral",
+        "restFactor": 1.0,
+        "upperIncrementKg": 2.5,
+        "lowerIncrementKg": 2.5,
+        "evidenceLevel": "meta-analysis",
+        "rationale": "Neutrale Standard-Parameter; Gewichtsschritte richten sich primär nach Übungskategorie und absoluter Last."
+      }
+    },
+    "recoveryProfiles": {
+      "high": {
+        "label": "Sehr gut (≥7,5 h Schlaf, wenig Stress)",
+        "volumeFactor": 1.05,
+        "rirOffset": 0,
+        "evidenceLevel": "systematic-review",
+        "rationale": "Gute Schlafdauer und niedriger Alltagsstress stützen eine etwas höhere Volumen-Toleranz."
+      },
+      "normal": {
+        "label": "Normal (6,5–7,5 h Schlaf)",
+        "volumeFactor": 1.0,
+        "rirOffset": 0,
+        "evidenceLevel": "systematic-review",
+        "rationale": "Ausgeglichene Regenerationsbasis für Standard-Volumenempfehlungen."
+      },
+      "limited": {
+        "label": "Eingeschränkt (<6,5 h Schlaf / hoher Stress)",
+        "volumeFactor": 0.85,
+        "rirOffset": 1,
+        "evidenceLevel": "systematic-review",
+        "rationale": "Schlafmangel und chronischer Alltagsstress reduzieren die maximale Erholungskapazität (MRV) spürbar (Knowles et al. 2018; Stults-Kolehmainen & Sinha 2014). Kompakteres Volumen und 1 RIR mehr Reserve verhindern Übertraining."
+      }
+    },
+    "focusPresets": {
+      "balanced": {
+        "label": "Ausgeglichen (ganzer Körper)",
+        "boostMuscles": [],
+        "extraSetsPerWeek": 0
+      },
+      "upper_back": {
+        "label": "Rücken & Haltung",
+        "boostMuscles": [
+          "lat",
+          "oberer_ruecken",
+          "hintere_schulter"
+        ],
+        "extraSetsPerWeek": 2
+      },
+      "chest_arms": {
+        "label": "Brust & Arme",
+        "boostMuscles": [
+          "brust",
+          "bizeps",
+          "trizeps"
+        ],
+        "extraSetsPerWeek": 2
+      },
+      "legs_glutes": {
+        "label": "Beine & Glutes",
+        "boostMuscles": [
+          "glutes",
+          "quadrizeps",
+          "beinbeuger"
+        ],
+        "extraSetsPerWeek": 2
+      },
+      "shoulders": {
+        "label": "Schultern & V-Form",
+        "boostMuscles": [
+          "seitliche_schulter",
+          "hintere_schulter",
+          "lat"
+        ],
+        "extraSetsPerWeek": 2
+      }
+    },
+    "bodyweightFactors": {
+      "pushups": 0.65,
+      "dips_chest": 1.0,
+      "pullups": 1.0,
+      "chinups": 1.0,
+      "hanging_leg_raise": 0.35,
+      "nordic_hamstring": 0.7,
+      "reverse_nordic": 0.65,
+      "hyperextension_45": 0.5,
+      "single_leg_calf_raise_bw": 1.0,
+      "default": 0.7
+    },
+    "heightBiomechanics": {
+      "tallThresholdCm": 188,
+      "tallNote": "Bei größerer Körpergröße (≥188 cm) erschweren längere Oberschenkel- und Armhebel tiefe freie Kniebeugen oft mechanisch – Fersenerhöhung, Hack Squat/Beinpresse oder brustgestütztes Rudern helfen enorm.",
+      "compactThresholdCm": 165,
+      "compactNote": "Kompaktere Hebel begünstigen oft eine tiefe, stabile Position bei Grundübungen – achte bei Maschinen auf korrekt eingestellte Sitz- und Drehpunkthöhen."
+    }
+  }
 };
 
 /**
- * Ordnet fraktionale Wochensätze eines Muskels den Volumen-Zonen (MV / MEV / MAV / MRV) zu.
- * @param {string} muscleId - Schlüssel aus SCIENCE_RULES.muscleTaxonomy
- * @param {number} fractionalSets - Fraktionale Sätze/Woche (1,0 primär / 0,5 sekundär)
- * @param {'einsteiger'|'fortgeschritten'|'erfahren'} level
+ * Bestimmt das Alters-Bracket für ein angegebenes Alter.
  */
-export function classifyVolumeZone(muscleId, fractionalSets, level = 'fortgeschritten') {
-  const tax = SCIENCE_RULES.muscleTaxonomy[muscleId];
-  if (!tax) return { zone: 'unknown', label: 'Unbekannt', landmarks: null };
-  const lm = tax.landmarks[level] || tax.landmarks.fortgeschritten;
-  if (fractionalSets < lm.mv) return { zone: 'below_mv', label: 'Unter Erhalt (MV)', severity: 'warn', landmarks: lm };
-  if (fractionalSets < lm.mev) return { zone: 'mv_to_mev', label: 'Erhalt (MV–MEV)', severity: 'info', landmarks: lm };
-  if (fractionalSets < lm.mavMin) return { zone: 'mev_to_mav', label: 'Solide (MEV–MAV)', severity: 'ok', landmarks: lm };
-  if (fractionalSets <= lm.mavMax) return { zone: 'mav', label: 'Optimal (MAV)', severity: 'ok', landmarks: lm };
-  if (fractionalSets <= lm.mrv) return { zone: 'mav_to_mrv', label: 'Hoch (MAV–MRV)', severity: 'info', landmarks: lm };
-  return { zone: 'above_mrv', label: 'Über MRV (Regeneration prüfen)', severity: 'warn', landmarks: lm };
+export function getAgeBracket(age) {
+  const n = Number(age);
+  if (!n || Number.isNaN(n) || n < 12) return null;
+  const brackets = SCIENCE_RULES.userPersonalization.ageBrackets;
+  if (n <= 19) return { id: 'under_20', ...brackets.under_20 };
+  if (n <= 39) return { id: '20_39', ...brackets['20_39'] };
+  if (n <= 54) return { id: '40_54', ...brackets['40_54'] };
+  return { id: '55_plus', ...brackets['55_plus'] };
 }
 
 /**
- * Empfiehlt Satzpausen in Sekunden anhand von Trainingsziel und Übungskategorie/-ermüdung.
+ * Berechnet transparente, evidenzbasierte Modifikatoren aus dem Nutzerprofil.
  */
-export function getRestRecommendation(goalId = 'hypertrophie', exercise = {}) {
+export function computePersonalProfileModifiers(userProfile = null) {
+  const up = userProfile || {};
+  const pers = SCIENCE_RULES.userPersonalization;
+  const ageB = getAgeBracket(up.age);
+  const sexKey = pers.sexProfiles[up.sex] ? up.sex : 'neutral';
+  const sexP = pers.sexProfiles[sexKey];
+  const recKey = pers.recoveryProfiles[up.recovery] ? up.recovery : 'normal';
+  const recP = pers.recoveryProfiles[recKey];
+  const focusKey = pers.focusPresets[up.focus] ? up.focus : 'balanced';
+  const focusP = pers.focusPresets[focusKey];
+
+  const volumeFactor = round2((ageB ? ageB.volumeFactor : 1.0) * recP.volumeFactor);
+  const restFactor = round2((ageB ? ageB.restFactor : 1.0) * sexP.restFactor);
+  const minRirFloor = Math.max(ageB ? ageB.minRirFloor : 1, 1 + (recP.rirOffset || 0));
+
+  const activeAdjustments = [];
+  if (ageB && ageB.id !== '20_39') {
+    activeAdjustments.push({
+      tag: `Alter (${up.age} J.)`,
+      detail: `Volumen ×${ageB.volumeFactor.toFixed(2).replace('.', ',')}, mind. ${ageB.minRirFloor} RIR · ${ageB.warmupNote}`,
+      evidence: ageB.evidenceLevel
+    });
+  }
+  if (sexKey === 'female') {
+    activeAdjustments.push({
+      tag: 'Profil: Weiblich',
+      detail: `Satzpausen ×${sexP.restFactor.toFixed(2).replace('.', ',')} (~12 % kürzer bei submax. Sätzen), feinere OK-Steigerung (+${sexP.upperIncrementKg} kg).`,
+      evidence: sexP.evidenceLevel
+    });
+  }
+  if (recKey !== 'normal') {
+    activeAdjustments.push({
+      tag: `Erholung: ${recKey === 'limited' ? 'Eingeschränkt' : 'Sehr gut'}`,
+      detail: `Volumen ×${recP.volumeFactor.toFixed(2).replace('.', ',')}${recP.rirOffset ? ` · +${recP.rirOffset} RIR Reserve` : ''}.`,
+      evidence: recP.evidenceLevel
+    });
+  }
+  if (focusKey !== 'balanced') {
+    activeAdjustments.push({
+      tag: `Fokus: ${focusP.label}`,
+      detail: `+${focusP.extraSetsPerWeek} Ziel-Sätze/Woche für Schwerpunkt-Muskeln.`,
+      evidence: 'coaching-heuristic'
+    });
+  }
+  if (Array.isArray(up.avoidJoints) && up.avoidJoints.length) {
+    const mapJ = { shoulder: 'Schulter', knee: 'Knie', lowerBack: 'Unterer Rücken' };
+    activeAdjustments.push({
+      tag: 'Gelenk-Schutz',
+      detail: `Aktive Prüfung & Filterung für: ${up.avoidJoints.map((j) => mapJ[j] || j).join(', ')}.`,
+      evidence: 'coaching-heuristic'
+    });
+  }
+  const h = Number(up.heightCm);
+  if (h >= pers.heightBiomechanics.tallThresholdCm) {
+    activeAdjustments.push({
+      tag: `Größe (${h} cm)`,
+      detail: pers.heightBiomechanics.tallNote,
+      evidence: 'coaching-heuristic'
+    });
+  } else if (h > 100 && h <= pers.heightBiomechanics.compactThresholdCm) {
+    activeAdjustments.push({
+      tag: `Größe (${h} cm)`,
+      detail: pers.heightBiomechanics.compactNote,
+      evidence: 'coaching-heuristic'
+    });
+  }
+
+  return {
+    ageBracket: ageB,
+    sexKey,
+    sexProfile: sexP,
+    recoveryKey: recKey,
+    recoveryProfile: recP,
+    focusKey,
+    focusProfile: focusP,
+    volumeFactor,
+    restFactor,
+    minRirFloor,
+    upperIncrementKg: sexP.upperIncrementKg,
+    lowerIncrementKg: sexP.lowerIncrementKg,
+    bodyweightKg: Number(up.weightKg) > 25 ? Number(up.weightKg) : null,
+    heightCm: Number(up.heightCm) > 100 ? Number(up.heightCm) : null,
+    avoidJoints: Array.isArray(up.avoidJoints) ? up.avoidJoints : [],
+    activeAdjustments
+  };
+}
+
+/**
+ * Ordnet fraktionale Wochensätze eines Muskels den personalisierten Volumen-Zonen (MV / MEV / MAV / MRV) zu.
+ */
+export function classifyVolumeZone(muscleId, fractionalSets, level = 'fortgeschritten', userProfile = null) {
+  const tax = SCIENCE_RULES.muscleTaxonomy[muscleId];
+  if (!tax) return { zone: 'unknown', label: 'Unbekannt', landmarks: null };
+  const base = tax.landmarks[level] || tax.landmarks.fortgeschritten;
+  const mods = computePersonalProfileModifiers(userProfile);
+  const f = mods.volumeFactor;
+  const isFocus = mods.focusProfile.boostMuscles.includes(muscleId);
+  const focusAdd = isFocus ? mods.focusProfile.extraSetsPerWeek : 0;
+
+  const lm = {
+    mv: Math.max(2, Math.round(base.mv * f)),
+    mev: Math.max(3, Math.round(base.mev * f)),
+    mavMin: Math.max(4, Math.round(base.mavMin * f) + (isFocus ? 1 : 0)),
+    mavMax: Math.max(6, Math.round(base.mavMax * f) + focusAdd),
+    mrv: Math.max(8, Math.round(base.mrv * f) + (isFocus ? 1 : 0))
+  };
+
+  if (fractionalSets < lm.mv) return { zone: 'below_mv', label: 'Unter Erhalt (MV)', severity: 'warn', landmarks: lm, isFocus };
+  if (fractionalSets < lm.mev) return { zone: 'mv_to_mev', label: 'Erhalt (MV–MEV)', severity: 'info', landmarks: lm, isFocus };
+  if (fractionalSets < lm.mavMin) return { zone: 'mev_to_mav', label: 'Solide (MEV–MAV)', severity: 'ok', landmarks: lm, isFocus };
+  if (fractionalSets <= lm.mavMax) return { zone: 'mav', label: 'Optimal (MAV)', severity: 'ok', landmarks: lm, isFocus };
+  if (fractionalSets <= lm.mrv) return { zone: 'mav_to_mrv', label: 'Hoch (MAV–MRV)', severity: 'info', landmarks: lm, isFocus };
+  return { zone: 'above_mrv', label: 'Über MRV (Regeneration prüfen)', severity: 'warn', landmarks: lm, isFocus };
+}
+
+/**
+ * Empfiehlt Satzpausen in Sekunden anhand von Ziel, Übung und Nutzerprofil (gerundet auf 5 Sek.).
+ */
+export function getRestRecommendation(goalId = 'hypertrophie', exercise = {}, userProfile = null) {
   const g = SCIENCE_RULES.goals[goalId] || SCIENCE_RULES.goals.hypertrophie;
-  if (exercise.category === 'core' || exercise.category === 'prehab') return g.restSeconds.core;
-  if (exercise.category === 'isolation') return g.restSeconds.isolation;
-  return (exercise.fatigue || 2) >= 3 ? g.restSeconds.heavyCompound : g.restSeconds.mediumCompound;
+  let baseSec = g.restSeconds.mediumCompound;
+  if (exercise.category === 'core' || exercise.category === 'prehab') baseSec = g.restSeconds.core;
+  else if (exercise.category === 'isolation') baseSec = g.restSeconds.isolation;
+  else if ((exercise.fatigue || 2) >= 3) baseSec = g.restSeconds.heavyCompound;
+
+  const mods = computePersonalProfileModifiers(userProfile);
+  const adjusted = Math.round((baseSec * mods.restFactor) / 5) * 5;
+  return Math.max(45, Math.min(240, adjusted));
 }
 
 /**
@@ -1294,7 +1594,6 @@ export function evaluateFractionalBalance(fracSets) {
  */
 export function scoreExerciseOrder(exercise) {
   const base = SCIENCE_RULES.orderingRules.basePriorityByCategory[exercise.category] ?? 3;
-  // Freihantel-Verbundübungen mit hohem Skill/Fatigue vor geführten Maschinen
   const fatigueBonus = -(exercise.fatigue || 1) * 0.2;
   const skillBonus = -(exercise.skill || 1) * 0.15;
   return base + fatigueBonus + skillBonus;

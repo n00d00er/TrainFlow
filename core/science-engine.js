@@ -1,13 +1,15 @@
 /**
- * TrainFlow – Evidenzbasierte Planungs- & Analyse-Engine (v2.0)
- * Verbindet data/science-rules.js und data/exercises.js für:
- *  - Wissenschaftlichen Plan-Assistenten (inkl. Gelenkfilter, Zeitbudget & Sport-Puffer)
- *  - Fraktionale Volumen- & Balance-Analyse (1,0 direkt / 0,5 synergistisch)
- *  - Regelbasierte, evidenzmarkierte Verbesserungsvorschläge
+ * TrainFlow – Personalisierte, evidenzbasierte Planungs- & Analyse-Engine (v3.0)
+ * Verbindet data/science-rules.js, data/exercises.js und das lokale Nutzerprofil für:
+ *  - Personalisierten Plan-Assistenten (Alter, Geschlecht/Profil, Gewicht, Größe, Fokus, Gelenke, Erholung, Sport)
+ *  - Effektive Lastberechnung (inkl. Körpergewichtsanteil bei BW-Übungen & Relativkraft × BW)
+ *  - Fraktionale Volumen- & Balance-Analyse mit nutzerangepassten MEV/MAV/MRV-Zonen
+ *  - Personalisierte, evidenzmarkierte Verbesserungsvorschläge inkl. Gelenk-Konflikt-Scanner
  */
 
 import {
   SCIENCE_RULES,
+  computePersonalProfileModifiers,
   classifyVolumeZone,
   getRestRecommendation,
   evaluateFractionalBalance,
@@ -19,7 +21,9 @@ import {
   findExerciseById,
   matchExerciseByName,
   filterExercises,
-  calculatePlanFractionalVolume
+  getAlternatives,
+  calculatePlanFractionalVolume,
+  getBodyweightFactor
 } from '../data/exercises.js';
 
 function makeUid(prefix = 'id') {
@@ -30,8 +34,7 @@ function round1(n) { return Math.round(n * 10) / 10; }
 function round2(n) { return Math.round(n * 100) / 100; }
 
 /**
- * Hilfsfunktion: ordnet einer gespeicherten Plan-Übung (per dbId oder Name)
- * den passenden Eintrag aus der wissenschaftlichen Übungsdatenbank zu.
+ * Ordnet einer gespeicherten Plan-Übung (per dbId oder Name) den Eintrag aus der DB zu.
  */
 export function resolveDbExercise(item) {
   if (!item) return null;
@@ -44,59 +47,84 @@ export function resolveDbExercise(item) {
 }
 
 /**
- * Empfiehlt eine sinnvolle Satzpause in Sekunden für die jeweilige Übung & das Nutzerziel.
+ * Berechnet die effektiv bewegte Last (in kg) pro Wiederholung – inkl. Körpergewichtsanteil
+ * bei Bodyweight-Übungen (z. B. Klimmzüge, Dips, Liegestütze) und ×2 bei pro Seite/Hantel.
  */
-export function getSmartRestSec(goalId, item, fallbackSec = 90) {
-  const dbEx = resolveDbExercise(item);
-  if (!dbEx) return fallbackSec;
-  return getRestRecommendation(goalId || 'hypertrophie', dbEx);
+export function computeEffectiveSetLoad(exercise, enteredWeight, userProfile = null) {
+  const wType = exercise?.weightType || '';
+  if (wType === 'time') return 0;
+  const rawW = Number(enteredWeight) || 0;
+
+  if (wType === 'per_side') {
+    return rawW * 2;
+  }
+  if (wType === 'bodyweight_plus') {
+    const bw = Number(userProfile?.weightKg);
+    if (bw > 25) {
+      const dbEx = resolveDbExercise(exercise);
+      const factor = getBodyweightFactor(dbEx);
+      return round1(bw * factor + rawW);
+    }
+    return rawW;
+  }
+  return rawW;
 }
 
 /**
- * Wählt die bestpassende Übung für ein Bewegungsmuster anhand von Ziel, Equipment,
- * Gelenk-Einschränkungen, Sportbezug und bereits verwendeten Übungen.
+ * Empfiehlt eine nutzer- & übungsspezifische Satzpause in Sekunden.
+ */
+export function getSmartRestSec(goalId, item, fallbackSec = 90, userProfile = null) {
+  const dbEx = resolveDbExercise(item);
+  if (!dbEx) {
+    const mods = computePersonalProfileModifiers(userProfile);
+    return Math.max(45, Math.round((fallbackSec * mods.restFactor) / 5) * 5);
+  }
+  return getRestRecommendation(goalId || 'hypertrophie', dbEx, userProfile);
+}
+
+/**
+ * Wählt die bestpassende Übung für ein Bewegungsmuster anhand von Profil, Ziel,
+ * Equipment, Gelenkschonung, Fokus und Körpergröße.
  */
 function pickExerciseForPattern(pattern, {
   equipmentProfile = 'studio',
   avoidJoints = [],
   goal = 'hypertrophie',
   sportType = '',
+  focusMuscles = [],
+  heightCm = null,
   usedInDay = new Set(),
   usedInPlan = new Set()
 }) {
   let pool = filterExercises({ pattern, equipmentProfile, avoidJoints });
-  // Fallback 1: Falls Gelenkfilter zu streng für Home/Hanteln, entspanne nur Equipment auf studio/home-kompatibel
   if (!pool.length && equipmentProfile === 'home') {
     pool = filterExercises({ pattern, equipmentProfile: 'hanteln', avoidJoints });
   }
-  // Fallback 2: Falls immer noch leer, ignoriere avoidJoints und nimm sanfteste Alternative im Equipment
   if (!pool.length) {
     pool = filterExercises({ pattern, equipmentProfile });
   }
-  // Fallback 3: Beliebige Übung dieses Bewegungsmusters
   if (!pool.length) {
     pool = EXERCISES.filter((e) => e.pattern === pattern);
   }
   if (!pool.length) return null;
 
-  // Bevorzuge Übungen, die heute noch nicht vorkommen
   const notInDay = pool.filter((e) => !usedInDay.has(e.id));
   const candidates = notInDay.length ? notInDay : pool;
 
+  const tallCm = SCIENCE_RULES.userPersonalization?.heightBiomechanics?.tallThresholdCm || 188;
+
   const scored = candidates.map((ex) => {
     let score = 0;
-    // Variation über verschiedene Tage bevorzugen
     if (!usedInPlan.has(ex.id)) score += 3;
 
-    // Equipment-Passung: Im vollen Studio für Kraft echte Freihantel-Verbundübungen bevorzugen,
-    // bei Maschinen-Profil Maschinen/Kabel bevorzugen.
+    // Equipment-Passung
     if (equipmentProfile === 'studio' && goal === 'kraft' && ex.category === 'compound') {
       if (ex.equipment === 'Freihantel') score += 3.5;
     } else if (equipmentProfile === 'maschinen') {
       if (ex.equipment === 'Maschine' || ex.equipment === 'Kabel') score += 2.5;
     }
 
-    // Zielspezifische Kriterien
+    // Zielspezifische Gewichtung
     if (goal === 'hypertrophie') {
       if (ex.lengthenedBias) score += 2.2;
       if (ex.fatigue <= 2) score += 0.6;
@@ -111,7 +139,18 @@ function pickExerciseForPattern(pattern, {
       if (ex.skill <= 2) score += 0.8;
     }
 
-    // Gelenkschonung leicht belohnen
+    // Schwerpunkt-Muskeln belohnen
+    if (focusMuscles.length && ex.primary.some((m) => focusMuscles.includes(m))) {
+      score += 1.4;
+    }
+
+    // Biomechanische Anpassung bei großer Körpergröße (≥188 cm):
+    // Bei Kniebeugen / Rudern rückenfreundliche/stabile Varianten leicht priorisieren
+    if (heightCm && heightCm >= tallCm) {
+      if (ex.pattern === 'knee_dominant' && ex.jointFriendly?.lowerBack) score += 1.1;
+      if (ex.pattern === 'pull_horizontal' && ex.jointFriendly?.lowerBack) score += 0.9;
+    }
+
     if (ex.jointFriendly?.shoulder && ex.jointFriendly?.knee && ex.jointFriendly?.lowerBack) {
       score += 0.4;
     }
@@ -122,9 +161,6 @@ function pickExerciseForPattern(pattern, {
   return scored[0].ex;
 }
 
-/**
- * Berechnet den minimalen vorwärtsgerichteten Tagesabstand (1..7) von dayA zum nächsten Tag in targetDays.
- */
 function minDaysUntilNext(dayA, targetDays) {
   if (!targetDays || !targetDays.length) return 7;
   let best = 7;
@@ -135,13 +171,9 @@ function minDaysUntilNext(dayA, targetDays) {
   return best;
 }
 
-/**
- * Verteilt Krafttage intelligent auf die 7 Wochentage unter Berücksichtigung von Sporttagen
- * (Bein-/Unterkörper-/GK-Tage halten möglichst ≥48–72 h Abstand vor Sporttagen).
- */
 function buildSmartSchedule(days, sportDays = [], sportType = '') {
   const schedule = {};
-  const allWeekdays = [1, 2, 3, 4, 5, 6, 0]; // Mo..So
+  const allWeekdays = [1, 2, 3, 4, 5, 6, 0];
   allWeekdays.forEach((w) => { schedule[w] = { type: 'rest' }; });
 
   const sportLabel = sportType === 'volleyball_ballsport'
@@ -156,7 +188,6 @@ function buildSmartSchedule(days, sportDays = [], sportType = '') {
   const freeSlots = allWeekdays.filter((w) => schedule[w].type === 'rest');
   if (!freeSlots.length || !days.length) return schedule;
 
-  // 1. Zuerst Bein-/Unterkörper-Tage so platzieren, dass maximaler Abstand zum NÄCHSTEN Sporttag bleibt
   const usedSlots = new Set();
   const isLowerLike = (d) => ['legs', 'lower', 'fullbody'].includes(d.role);
 
@@ -166,7 +197,6 @@ function buildSmartSchedule(days, sportDays = [], sportType = '') {
     ...days.filter((d) => !isLowerLike(d))
   ];
 
-  // Bevorzugte Wochentagsmuster je nach Anzahl Krafttage (wenn kein Sport blockiert)
   const preferredByCount = {
     1: [1, 3, 5, 6, 2, 4, 0],
     2: [1, 4, 2, 5, 3, 6, 0],
@@ -189,7 +219,6 @@ function buildSmartSchedule(days, sportDays = [], sportType = '') {
       const prevSlot = (slot + 6) % 7;
       const nextSlot = (slot + 1) % 7;
 
-      // Sport-Abstand: Beine/UK nicht direkt 1 Tag vor Sport!
       if (cleanSportDays.length) {
         if (isLowerLike(day)) {
           if (daysBeforeSport >= 3) score += 20;
@@ -201,11 +230,9 @@ function buildSmartSchedule(days, sportDays = [], sportType = '') {
         }
       }
 
-      // Vermeide direkt aufeinanderfolgende Tage gleicher Muskelgruppen / zu viele Tage am Stück
       if (usedSlots.has(prevSlot)) score -= (isLowerLike(day) ? 6 : 2);
       if (usedSlots.has(nextSlot)) score -= (isLowerLike(day) ? 6 : 2);
 
-      // Leichte Bevorzugung der Standard-Tagesverteilung
       const pIdx = prefOrder.indexOf(slot);
       score += (7 - (pIdx >= 0 ? pIdx : 7)) * 0.4;
 
@@ -223,30 +250,36 @@ function buildSmartSchedule(days, sportDays = [], sportType = '') {
 }
 
 /**
- * Erstellt einen wissenschaftlich fundierten Trainingsplan anhand der Nutzerangaben.
+ * Erstellt einen wissenschaftlich fundierten, nutzerpersonalisierten Trainingsplan.
  */
 export function generateSciencePlan({
   goal = 'hypertrophie',
   daysPerWeek = 3,
-  splitStyle = 'auto', // 'auto' | 'ppl' | 'gk'
-  timeBudget = '60',   // '40' | '60' | '80'
-  equipmentProfile = 'studio', // 'studio' | 'maschinen' | 'hanteln' | 'home'
-  level = 'fortgeschritten',   // 'einsteiger' | 'fortgeschritten' | 'erfahren'
-  avoidJoints = [],            // ['shoulder', 'knee', 'lowerBack']
-  sportType = '',              // '' | 'volleyball_ballsport' | 'laufen_ausdauer' | 'allgemein'
-  sportDays = []
-} = {}) {
+  splitStyle = 'auto',
+  timeBudget = '60',
+  equipmentProfile = 'studio',
+  level = 'fortgeschritten',
+  avoidJoints = [],
+  sportType = '',
+  sportDays = [],
+  focus = 'balanced'
+} = {}, userProfile = null) {
+  const effectiveProfile = {
+    ...(userProfile || {}),
+    avoidJoints: avoidJoints.length ? avoidJoints : (userProfile?.avoidJoints || []),
+    focus: focus || userProfile?.focus || 'balanced'
+  };
+  const mods = computePersonalProfileModifiers(effectiveProfile);
   const goalCfg = SCIENCE_RULES.goals[goal] || SCIENCE_RULES.goals.hypertrophie;
   const budgetCfg = SCIENCE_RULES.timeBudgets[String(timeBudget)] || SCIENCE_RULES.timeBudgets['60'];
   const sportCfg = sportType ? SCIENCE_RULES.sportIntegration[sportType] : null;
   const dKey = String(Math.max(1, Math.min(5, Number(daysPerWeek) || 3)));
-  let template = SCIENCE_RULES.splitTemplates[dKey];
+  const template = SCIENCE_RULES.splitTemplates[dKey];
 
   let chosenSplitName = template.name;
   let daySpecs = template.days;
   let splitReason = `Ausgewählter Split für ${dKey} Trainingstage/Woche.`;
 
-  // Bei 3 Tagen: für Maximalkraft oder auf Wunsch Ganzkörper 3×/Wo. (höhere Frequenz pro Muster)
   if (dKey === '3' && template.strengthAlternative && (splitStyle === 'gk' || (splitStyle === 'auto' && (goal === 'kraft' || level === 'einsteiger')))) {
     chosenSplitName = template.strengthAlternative.name;
     daySpecs = template.strengthAlternative.days;
@@ -257,14 +290,13 @@ export function generateSciencePlan({
     splitReason = 'Oberkörper/Unterkörper (2×/Wo. pro Muskelgruppe) verteilt hohes Wochenvolumen mit hoher Satzqualität.';
   }
 
-  // Basis-Satzanzahl nach Level, Ziel & Zeitbudget
   const levelBase = level === 'einsteiger' ? 3 : (level === 'erfahren' ? 4 : 3.5);
+  const focusMuscles = mods.focusProfile.boostMuscles || [];
   const usedInPlan = new Set();
 
   const builtDays = daySpecs.map((spec) => {
     const patterns = [...spec.patterns];
 
-    // Sport-spezifische Anpassung (z. B. bei Ballsport sicherstellen, dass Prehab/Soleus abgedeckt ist)
     if (sportCfg && sportType === 'volleyball_ballsport') {
       if ((spec.role === 'pull' || spec.role === 'upper') && !patterns.includes('pull_rear_delt')) {
         patterns.push('pull_rear_delt');
@@ -274,7 +306,6 @@ export function generateSciencePlan({
       }
     }
 
-    // Bei kurzem Zeitbudget (~40 Min.) auf max. 5 Kernmuster je Tag straffen
     const trimmedPatterns = String(timeBudget) === '40' ? patterns.slice(0, 5) : patterns;
     const usedInDay = new Set();
     const rawItems = [];
@@ -282,9 +313,11 @@ export function generateSciencePlan({
     trimmedPatterns.forEach((pat, idx) => {
       const dbEx = pickExerciseForPattern(pat, {
         equipmentProfile,
-        avoidJoints,
+        avoidJoints: effectiveProfile.avoidJoints,
         goal,
         sportType,
+        focusMuscles,
+        heightCm: mods.heightCm,
         usedInDay,
         usedInPlan
       });
@@ -292,7 +325,6 @@ export function generateSciencePlan({
       usedInDay.add(dbEx.id);
       usedInPlan.add(dbEx.id);
 
-      // Ziel-Wiederholungszahl aus Ziel-Profil bestimmen
       const isMainCompound = dbEx.category === 'compound' && idx < 2;
       let repTuple = dbEx.defaultRepRange || [8, 12];
       if (dbEx.defaultWeightType === 'time') {
@@ -308,10 +340,15 @@ export function generateSciencePlan({
       }
       const targetReps = Math.round((repTuple[0] + repTuple[1]) / 2);
 
-      // Satzanzahl nach Kategorie, Level, Ziel & Sport-Anpassung
+      // Personalisierte Satzanzahl: Level × Ziel × persönlicher Volumen-Faktor (Alter & Erholung)
       let sets = dbEx.category === 'compound'
-        ? Math.round(levelBase * goalCfg.volumeMultiplier)
-        : Math.round((levelBase - 0.5) * goalCfg.volumeMultiplier);
+        ? Math.round(levelBase * goalCfg.volumeMultiplier * mods.volumeFactor)
+        : Math.round((levelBase - 0.5) * goalCfg.volumeMultiplier * mods.volumeFactor);
+
+      // Fokus-Bonus (+1 Satz für Hauptübung der Schwerpunkt-Muskelgruppe)
+      if (focusMuscles.length && dbEx.primary.some((m) => focusMuscles.includes(m)) && idx < 4) {
+        sets += 1;
+      }
 
       if (sportCfg && sportCfg.volumeAdjustment) {
         const prim = dbEx.primary[0];
@@ -321,9 +358,12 @@ export function generateSciencePlan({
       }
       sets = Math.max(2, Math.min(5, sets));
 
-      const rirRange = dbEx.category === 'compound' ? goalCfg.rirTargets.compound : goalCfg.rirTargets.isolation;
-      const restSec = getRestRecommendation(goal, dbEx);
-      const rirNote = `Ziel: ${repTuple[0]}–${repTuple[1]} Wdh. (${rirRange[0]}–${rirRange[1]} RIR) · Pause ~${restSec}s`;
+      // RIR-Untergrenze nach Alter & Erholungsstatus anheben
+      const baseRir = dbEx.category === 'compound' ? goalCfg.rirTargets.compound : goalCfg.rirTargets.isolation;
+      const rirLow = Math.max(baseRir[0], mods.minRirFloor);
+      const rirHigh = Math.max(baseRir[1], rirLow + 1);
+      const restSec = getRestRecommendation(goal, dbEx, effectiveProfile);
+      const rirNote = `Ziel: ${repTuple[0]}–${repTuple[1]} Wdh. (${rirLow}–${rirHigh} RIR) · Pause ~${restSec}s`;
 
       rawItems.push({
         id: makeUid('ex'),
@@ -339,33 +379,29 @@ export function generateSciencePlan({
         note: `${rirNote}${dbEx.cue ? ' | ' + dbEx.cue : ''}`,
         cue: dbEx.cue || '',
         maxedOut: false,
-        _orderScore: scoreExerciseOrder(dbEx),
-        _pattern: pat
+        _orderScore: scoreExerciseOrder(dbEx)
       });
     });
 
-    // Zeitbudget-Cap sauber einhalten (Sätze proportional drosseln, falls über maxSetsPerDay)
+    // Zeitbudget-Cap einhalten
+    const effectiveMaxSets = Math.max(10, Math.round(budgetCfg.maxSetsPerDay * Math.min(1.05, mods.volumeFactor)));
     let sumSets = rawItems.reduce((a, b) => a + b.sets, 0);
-    while (sumSets > budgetCfg.maxSetsPerDay) {
-      // Zuerst bei Isolationen/späteren Übungen mit >2 Sätzen kürzen
+    while (sumSets > effectiveMaxSets) {
       const reducible = [...rawItems].reverse().find((x) => x.sets > 2);
       if (!reducible) break;
       reducible.sets -= 1;
       sumSets -= 1;
     }
 
-    // Bei Push-Tagen bewusste Pausenlogik (Trizeps nach Drückübungen, vor Butterfly/Seitheben) erhalten;
-    // sonst streng nach wissenschaftlichem Reihenfolge-Score sortieren.
     if (spec.role !== 'push') {
       rawItems.sort((a, b) => a._orderScore - b._orderScore);
     }
 
-    const cleanExercises = rawItems.map(({ _orderScore, _pattern, ...rest }) => rest);
     return {
       id: makeUid('day'),
       name: spec.name,
       role: spec.role,
-      exercises: cleanExercises
+      exercises: rawItems.map(({ _orderScore, ...rest }) => rest)
     };
   });
 
@@ -374,16 +410,17 @@ export function generateSciencePlan({
     id: makeUid('plan'),
     name: `${chosenSplitName} – ${goalCfg.label.split(' ')[0]}`,
     meta: {
-      generatedBy: 'science-engine-v2',
+      generatedBy: 'science-engine-v3',
       goal,
       level,
       timeBudget,
       equipmentProfile,
-      avoidJoints,
+      focus: effectiveProfile.focus,
       sportType,
       splitReason,
       goalRationale: goalCfg.rationale,
-      sportRationale: sportCfg ? sportCfg.rationale : ''
+      sportRationale: sportCfg ? sportCfg.rationale : '',
+      personalizationSummary: mods.activeAdjustments.map((a) => `${a.tag}: ${a.detail}`)
     },
     days: builtDays.map(({ role, ...d }) => d),
     schedule
@@ -396,8 +433,7 @@ export function generateSciencePlan({
     summary: {
       splitName: chosenSplitName,
       splitReason,
-      goalRationale: goalCfg.rationale,
-      sportRationale: sportCfg ? sportCfg.rationale : '',
+      modifiers: mods,
       fractionalVolume: vol.fractional,
       balance: bal
     }
@@ -405,50 +441,64 @@ export function generateSciencePlan({
 }
 
 /**
- * Vollständige wissenschaftliche Plan- & Log-Analyse für Grafiken und Tipps-Reiter.
+ * Berechnet Relativkraft (geschätztes 1RM / Körpergewicht) sofern Körpergewicht im Profil hinterlegt ist.
  */
-export function analyzePlanScience(plan, logs = [], settings = {}) {
-  const level = settings.level || plan?.meta?.level || 'fortgeschritten';
-  const goal = settings.goal || plan?.meta?.goal || 'hypertrophie';
-  const sportType = settings.sportType || plan?.meta?.sportType || '';
+export function computeRelativeStrength(e1rmKg, userProfile = null) {
+  const bw = Number(userProfile?.weightKg);
+  if (!bw || bw < 25 || !e1rmKg || e1rmKg <= 0) return null;
+  return round2(e1rmKg / bw);
+}
+
+/**
+ * Vollständige, nutzerpersonalisierte Plan- & Log-Analyse für Grafiken und Tipps-Reiter.
+ */
+export function analyzePlanScience(plan, logs = [], settings = {}, userProfile = null) {
+  const up = userProfile || {};
+  const level = up.level || settings.level || plan?.meta?.level || 'fortgeschritten';
+  const goal = up.goal || settings.goal || plan?.meta?.goal || 'hypertrophie';
+  const sportType = up.sportType ?? settings.sportType ?? plan?.meta?.sportType ?? '';
+  const mods = computePersonalProfileModifiers(up);
   const tips = [];
 
   if (!plan || !plan.days || !plan.days.length) {
     return {
       volume: { fractional: {}, direct: {}, patternSets: {}, unmatched: [], zones: {}, matchedCount: 0, totalExercises: 0 },
       balance: null,
+      modifiers: mods,
       tips: []
     };
   }
 
-  // 1. Fraktionale Volumenberechnung über die Datenbank (1,0 direkt / 0,5 sekundär)
+  // 1. Fraktionale Volumenberechnung + personalisierte MEV/MAV/MRV-Zonen
   const vol = calculatePlanFractionalVolume(plan);
   const totalExercises = plan.days.reduce((sum, d) => sum + (d.exercises?.length || 0), 0);
   const matchedCount = totalExercises - vol.unmatched.length;
 
   const zones = {};
   for (const [mId, fVal] of Object.entries(vol.fractional)) {
-    zones[mId] = classifyVolumeZone(mId, fVal, level);
+    zones[mId] = classifyVolumeZone(mId, fVal, level, up);
   }
 
-  // 2. Balance-Quoten inkl. Horizontal:Vertikal Pull
+  // 2. Balance-Quoten
   const baseBal = evaluateFractionalBalance(vol.fractional);
   const horizPull = vol.patternSets.pull_horizontal || 0;
   const vertPull = vol.patternSets.pull_vertical || 0;
-  const h2vRatio = vertPull > 0 ? round2(horizPull / vertPull) : null;
   const balance = {
     ...baseBal,
     horizontalToVerticalPull: {
       a: horizPull,
       b: vertPull,
-      ratio: h2vRatio,
+      ratio: vertPull > 0 ? round2(horizPull / vertPull) : null,
       status: vertPull > 0 && (horizPull / vertPull) < SCIENCE_RULES.balanceRatios.horizontalToVerticalPull.minRecommended ? 'warn' : 'ok'
     }
   };
 
-  // 3. Plan-Struktur, fehlende Gewichte, Reihenfolge, Session-Caps & Gerät am Limit prüfen
+  // 3. Plan-Struktur, Gelenk-Konflikt-Scanner, fehlende Gewichte, Reihenfolge & Session-Caps
   const missingWeights = [];
   const maxedOutList = [];
+  const jointMap = { shoulder: 'Schulter', knee: 'Knie', lowerBack: 'unterer Rücken' };
+  const tallCm = SCIENCE_RULES.userPersonalization?.heightBiomechanics?.tallThresholdCm || 188;
+  let hasTallLeverSensitiveLift = false;
 
   for (const day of plan.days) {
     const dayMuscleSets = {};
@@ -467,26 +517,42 @@ export function analyzePlanScience(plan, logs = [], settings = {}) {
         missingWeights.push(`${item.name} (${day.name})`);
       }
       if (item.maxedOut) {
-        maxedOutList.push({
-          name: item.name,
-          dayName: day.name,
-          customTip: dbEx?.maxedOutTip || ''
-        });
+        maxedOutList.push({ name: item.name, dayName: day.name, customTip: dbEx?.maxedOutTip || '' });
       }
 
       if (dbEx) {
         for (const m of dbEx.primary) dayMuscleSets[m] = (dayMuscleSets[m] || 0) + sets;
         for (const m of dbEx.secondary) dayMuscleSets[m] = (dayMuscleSets[m] || 0) + sets * 0.5;
 
+        if (['barbell_back_squat', 'conventional_deadlift', 'barbell_row'].includes(dbEx.id)) {
+          hasTallLeverSensitiveLift = true;
+        }
+
+        // Aktiver Gelenk-Konflikt-Scanner für das persönliche Nutzerprofil!
+        if (mods.avoidJoints.length && dbEx.jointFriendly) {
+          const conflicts = mods.avoidJoints.filter((j) => dbEx.jointFriendly[j] === false);
+          if (conflicts.length) {
+            const safeAlts = getAlternatives(dbEx.id, { avoidJoints: mods.avoidJoints }).slice(0, 2);
+            const altText = safeAlts.length
+              ? `Gelenkschonende Alternativen: ${safeAlts.map((a) => a.name).join(' oder ')}.`
+              : 'Nutze im Training den ⇄-Button für eine schonendere Variante.';
+            tips.push({
+              level: 'warn',
+              category: 'Profil-Gelenkschutz',
+              evidence: 'coaching-heuristic',
+              title: `${item.name} (${day.name}) belastet ${conflicts.map((c) => jointMap[c] || c).join(' & ')}`,
+              text: `Laut deinem Profil möchtest du ${conflicts.map((c) => jointMap[c] || c).join('/')} schonen. ${altText}`
+            });
+          }
+        }
+
         if (dbEx.pattern === 'biceps' && bicepsIdx < 0) bicepsIdx = idx;
         if ((dbEx.pattern === 'pull_horizontal' || dbEx.pattern === 'pull_vertical') && bicepsIdx >= 0 && idx > bicepsIdx) {
           sawBicepsBeforeBack = true;
         }
-        // Bewusster Trizeps-Puffer nach Drückübungen (vor Butterfly/Seitheben) ist KEIN Fehler!
         const isIsolation = dbEx.category === 'isolation' && dbEx.pattern !== 'pull_rear_delt';
         if (isIsolation && firstEarlyIsoIdx < 0) firstEarlyIsoIdx = idx;
         if (dbEx.category === 'compound' && dbEx.fatigue >= 2 && firstEarlyIsoIdx >= 0 && idx > firstEarlyIsoIdx) {
-          // Prüfe, ob die frühe Isolation Trizeps war vor einer Drückübung (schlecht!) oder z. B. Butterfly vor Bankdrücken (schlecht!)
           sawHeavyAfterIso = true;
         }
       } else {
@@ -514,23 +580,24 @@ export function analyzePlanScience(plan, logs = [], settings = {}) {
       });
     }
 
-    // Session-Cap Check (> perSessionCap produktive Sätze pro Muskel in 1 Einheit)
     for (const [mId, mSets] of Object.entries(dayMuscleSets)) {
       const tax = SCIENCE_RULES.muscleTaxonomy[mId];
-      if (tax && mSets > tax.perSessionCap + 2) {
+      const cap = tax ? Math.max(6, Math.round(tax.perSessionCap * mods.volumeFactor)) : 10;
+      if (tax && mSets > cap + 2) {
         tips.push({
           level: 'info', category: 'Volumen-Verteilung', evidence: 'meta-analysis',
-          title: `Sehr hohes Tagesvolumen für ${tax.label} in „${day.name}“ (${round1(mSets)} frakt. Sätze)`,
-          text: `Über ~${tax.perSessionCap} Sätze pro Muskel in einer einzigen Einheit nehmen Grenzerträge stark ab. Falls möglich, auf 2 Tage aufteilen oder 1–2 Sätze straffen.`
+          title: `Hohes Tagesvolumen für ${tax.label} in „${day.name}“ (${round1(mSets)} frakt. Sätze)`,
+          text: `Über ~${cap} Sätze pro Muskel in einer Einheit nehmen Grenzerträge ab. Falls möglich auf 2 Tage aufteilen oder 1–2 Sätze straffen.`
         });
       }
     }
 
-    if (dayTotalSets >= 26) {
+    const dayWarnLimit = mods.volumeFactor < 0.92 ? 22 : 26;
+    if (dayTotalSets >= dayWarnLimit) {
       tips.push({
-        level: 'info', category: 'Zeitbudget', evidence: 'coaching-heuristic',
-        title: `Langer Trainingstag „${day.name}“ (${dayTotalSets} Sätze)`,
-        text: `Mit Satzpausen und Aufwärmen dauert diese Einheit oft ~${Math.round(dayTotalSets * 2.5)}–${Math.round(dayTotalSets * 3) + 10} Min.`
+        level: 'info', category: 'Zeitbudget & Erholung', evidence: 'coaching-heuristic',
+        title: `Hoher Umfang an „${day.name}“ (${dayTotalSets} Sätze)`,
+        text: `Mit Satzpausen und Aufwärmen dauert diese Einheit oft ~${Math.round(dayTotalSets * 2.5)}–${Math.round(dayTotalSets * 3) + 10} Min.${mods.volumeFactor < 0.92 ? ' Angesichts deines Alters-/Erholungsprofils aufmerksam auf Ermüdung achten.' : ''}`
       });
     }
   }
@@ -543,16 +610,46 @@ export function analyzePlanScience(plan, logs = [], settings = {}) {
     });
   }
 
-  // 4. Fraktionale Volumen-Zonen Checks (MEV / MRV)
+  // 4. Personalisierte Profil-Hinweise (Alter, Erholung, Körpergröße)
+  if (mods.ageBracket && (mods.ageBracket.id === '55_plus' || mods.ageBracket.id === '40_54')) {
+    tips.push({
+      level: 'info', category: 'Alters-Anpassung', evidence: mods.ageBracket.evidenceLevel,
+      title: `Profil ${up.age} Jahre: Volumen & Aufwärmen angepasst (×${mods.ageBracket.volumeFactor.toFixed(2).replace('.', ',')})`,
+      text: `${mods.ageBracket.warmupNote} ${mods.ageBracket.rationale}`
+    });
+  } else if (mods.ageBracket && mods.ageBracket.id === 'under_20') {
+    tips.push({
+      level: 'info', category: 'Alters-Anpassung', evidence: mods.ageBracket.evidenceLevel,
+      title: `Profil ${up.age} Jahre: Technik- & RIR-Fokus`,
+      text: mods.ageBracket.rationale
+    });
+  }
+
+  if (mods.recoveryKey === 'limited') {
+    tips.push({
+      level: 'warn', category: 'Schlaf & Stress', evidence: mods.recoveryProfile.evidenceLevel,
+      title: 'Eingeschränkte Erholung im Profil aktiv (Volumen ×0,85)',
+      text: mods.recoveryProfile.rationale
+    });
+  }
+
+  if (mods.heightCm && mods.heightCm >= tallCm && hasTallLeverSensitiveLift) {
+    tips.push({
+      level: 'info', category: 'Biomechanik', evidence: 'coaching-heuristic',
+      title: `Hebel-Tipp für ${mods.heightCm} cm Körpergröße`,
+      text: SCIENCE_RULES.userPersonalization.heightBiomechanics.tallNote
+    });
+  }
+
+  // 5. Personalisierte Volumen-Zonen Checks (MEV / MRV)
   const underMev = [];
   const overMrv = [];
   for (const [mId, z] of Object.entries(zones)) {
     const val = vol.fractional[mId] || 0;
     const tax = SCIENCE_RULES.muscleTaxonomy[mId];
     if (!tax) continue;
-    // Nur Muskeln melden, die im Plan überhaupt trainiert werden (oder Kernmuskeln bei >=2 Tagen)
     if (val > 0 && (z.zone === 'below_mv' || z.zone === 'mv_to_mev')) {
-      underMev.push(`${tax.label} (${round1(val)} / MEV ${z.landmarks.mev})`);
+      underMev.push(`${tax.label} (${round1(val)} / MEV ${z.landmarks.mev}${z.isFocus ? ' ★Fokus' : ''})`);
     } else if (z.zone === 'above_mrv') {
       overMrv.push(`${tax.label} (${round1(val)} / MRV ${z.landmarks.mrv})`);
     }
@@ -561,19 +658,19 @@ export function analyzePlanScience(plan, logs = [], settings = {}) {
   if (underMev.length) {
     tips.push({
       level: 'info', category: 'Volumen (MEV)', evidence: 'meta-analysis',
-      title: `Knappes Wochenvolumen (fraktional) bei ${underMev.length} Muskelgruppe(n)`,
-      text: `Für Level „${level}“ noch unter dem minimal effektiven Volumen (MEV): ${underMev.join(', ')}. 1–2 zusätzliche Sätze können hier spürbar mehr Reiz setzen (Pelland et al. 2024).`
+      title: `Unter deinem persönlichen MEV bei ${underMev.length} Muskelgruppe(n)`,
+      text: `Für dein Profil (${level}${mods.volumeFactor !== 1 ? `, Faktor ×${mods.volumeFactor.toFixed(2).replace('.', ',')}` : ''}): ${underMev.join(', ')}. 1–2 zusätzliche Sätze können hier spürbar mehr Reiz setzen (Pelland et al. 2024).`
     });
   }
   if (overMrv.length) {
     tips.push({
       level: 'warn', category: 'Regeneration (MRV)', evidence: 'meta-analysis',
-      title: `Sehr hohes Wochenvolumen über MRV`,
+      title: 'Über deinem persönlichen MRV',
       text: `Prüfe Erholung und Schlaf bei: ${overMrv.join(', ')}. Bei Leistungsabfall Volumen leicht reduzieren.`
     });
   }
 
-  // 5. Fraktionale Balance-Checks
+  // 6. Balance-Checks
   if (balance.pullToPushUpper.status === 'warn') {
     tips.push({
       level: 'warn', category: 'Balance (OK)', evidence: 'coaching-heuristic',
@@ -596,7 +693,7 @@ export function analyzePlanScience(plan, logs = [], settings = {}) {
     });
   }
 
-  // 6. Sport-Abstand im Wochenplan prüfen (realer 7-Tage-Zyklus!)
+  // 7. Sport-Abstand im Wochenplan prüfen
   const sched = plan.schedule || {};
   const sportDayIndices = Object.entries(sched).filter(([, v]) => v?.type === 'sport').map(([k]) => Number(k));
   const assignedKraftDays = Object.entries(sched).filter(([, v]) => v?.type === 'day');
@@ -613,7 +710,6 @@ export function analyzePlanScience(plan, logs = [], settings = {}) {
       const wIdx = Number(wStr);
       const day = plan.days.find((d) => d.id === entry.dayId);
       if (!day) continue;
-      // Erkenne Bein-/Unterkörper-Tag anhand der enthaltenen Muskeln
       let legSets = 0;
       (day.exercises || []).forEach((it) => {
         const dbEx = resolveDbExercise(it);
@@ -636,7 +732,7 @@ export function analyzePlanScience(plan, logs = [], settings = {}) {
     }
   }
 
-  // 7. Gerät-am-Limit Tipps
+  // 8. Gerät am Limit
   maxedOutList.forEach((m) => {
     tips.push({
       level: 'info', category: 'Gerät am Limit', evidence: 'coaching-heuristic',
@@ -645,7 +741,7 @@ export function analyzePlanScience(plan, logs = [], settings = {}) {
     });
   });
 
-  // 8. Log-basierte Progressions-Checks (Doppelte Progression, Top-Satz/Back-off, Stagnation, Pause)
+  // 9. Log-basierte Progressions-Checks mit personalisierten Gewichtsschritten
   const exHistory = {};
   (logs || []).forEach((l) => {
     (l.exercises || []).forEach((ex) => {
@@ -668,7 +764,6 @@ export function analyzePlanScience(plan, logs = [], settings = {}) {
       const hist = exHistory[ex.id];
       if (!hist || !hist.entries.length) continue;
 
-      // Top-Satz / Back-off Check aus letzter Einheit (≥25 % Wdh.-Abfall bei gleichem Gewicht S1 -> S2)
       const latest = hist.entries[hist.entries.length - 1];
       if (latest.sets.length >= 2) {
         const s1 = latest.sets[0];
@@ -692,27 +787,28 @@ export function analyzePlanScience(plan, logs = [], settings = {}) {
       const dbEx = resolveDbExercise(ex);
 
       if (ex.weightType !== 'time' && !ex.maxedOut && last2.every((e) => e.minR >= (Number(ex.reps) || 10) && e.maxW >= (Number(ex.weight) || 0) && e.maxW > 0)) {
-        let bump = settings.weightStep || 2.5;
-        if (ex.weightType === 'per_side') bump = dpRule.incrementsKg.dumbbellPerSide;
+        const curLoad = Number(ex.weight) || last2[last2.length - 1].maxW;
+        let bump = mods.upperIncrementKg;
+        if (ex.weightType === 'per_side') bump = curLoad < 14 ? 1.0 : dpRule.incrementsKg.dumbbellPerSide;
         else if (dbEx && dbEx.category === 'isolation') bump = dpRule.incrementsKg.isolation;
-        else if (dbEx && (dbEx.pattern === 'knee_dominant' || dbEx.pattern === 'hip_hinge')) bump = dpRule.incrementsKg.lowerCompound;
+        else if (dbEx && (dbEx.pattern === 'knee_dominant' || dbEx.pattern === 'hip_hinge')) bump = mods.lowerIncrementKg;
+        else if (curLoad < 25) bump = 1.25;
 
         tips.push({
           level: 'ok', category: 'Steigerungsreif', evidence: 'meta-analysis',
           title: `${ex.name}: Bereit für +${bump} kg`,
-          text: `In den letzten ${dpRule.consecutiveSessionsToIncrease} Einheiten hast du alle Ziel-Wdh. (${ex.reps}) sauber getroffen. Steigere beim nächsten Mal auf ca. ${round1((Number(ex.weight) || last2[last2.length - 1].maxW) + bump)} kg.`
+          text: `In den letzten ${dpRule.consecutiveSessionsToIncrease} Einheiten hast du alle Ziel-Wdh. (${ex.reps}) sauber getroffen. Steigere beim nächsten Mal auf ca. ${round1(curLoad + bump)} kg.`
         });
       } else if (recent3.length === stagRule.stagnationSessions && recent3.every((e) => e.maxW === recent3[0].maxW) && recent3[recent3.length - 1].minR <= recent3[0].minR) {
-        const recRest = getSmartRestSec(goal, ex, 120);
+        const recRest = getSmartRestSec(goal, ex, 120, up);
         tips.push({
           level: 'warn', category: 'Stagnation', evidence: 'rct-and-review',
           title: `${ex.name}: ${stagRule.stagnationSessions} Einheiten ohne Fortschritt`,
-          text: `Prüfe Satzpause (Empfehlung hier ~${recRest} Sek., Schoenfeld et al. 2016), RIR/Erholung oder wechsle auf 1 Top-Satz + Back-off-Sätze.`
+          text: `Prüfe Satzpause (Empfehlung für dein Profil ~${recRest} Sek., Schoenfeld et al. 2016), RIR/Erholung oder wechsle auf 1 Top-Satz + Back-off-Sätze.`
         });
       }
     }
 
-    // Lange Trainingspause (>14 Tage)
     const dayLogs = (logs || []).filter((l) => l.dayId === day.id);
     if (dayLogs.length) {
       const diffDays = Math.floor((Date.now() - new Date(dayLogs[dayLogs.length - 1].date).getTime()) / 86400000);
@@ -720,13 +816,13 @@ export function analyzePlanScience(plan, logs = [], settings = {}) {
         tips.push({
           level: 'warn', category: 'Wiedereinstieg', evidence: 'coaching-heuristic',
           title: `„${day.name}“ zuletzt vor ${diffDays} Tagen trainiert`,
-          text: `Starte nach ≥${stagRule.detrainingWarnDays} Tagen Pause im ersten Durchgang mit ca. −${stagRule.reentryLoadReductionPct} % Last oder +${stagRule.reentryExtraRir} RIR Reserve, um starken Muskelkater zu vermeiden.`
+          text: `Starte nach ≥${stagRule.detrainingWarnDays} Tagen Pause im ersten Durchgang mit ca. −${stagRule.reentryLoadReductionPct} % Last oder +${stagRule.reentryExtraRir} RIR Reserve.`
         });
       }
     }
   }
 
-  // 9. Backup-Erinnerung
+  // 10. Backup-Erinnerung
   if ((logs || []).length >= 3) {
     const lastB = settings.lastBackupAt ? new Date(settings.lastBackupAt) : null;
     const daysSinceB = lastB ? Math.floor((Date.now() - lastB.getTime()) / 86400000) : 999;
@@ -742,6 +838,7 @@ export function analyzePlanScience(plan, logs = [], settings = {}) {
   return {
     volume: { ...vol, zones, matchedCount, totalExercises },
     balance,
+    modifiers: mods,
     tips
   };
 }

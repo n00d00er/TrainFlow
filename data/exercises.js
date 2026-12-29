@@ -3767,3 +3767,12 @@ export function calculatePlanFractionalVolume(plan) {
 
   return { fractional: frac, direct, patternSets, unmatched };
 }
+
+/**
+ * Gibt den effektiven Körpergewichtsanteil für Körpergewichtsübungen zurück (z. B. 0,65 für Liegestütze, 1,0 für Klimmzüge/Dips).
+ */
+export function getBodyweightFactor(dbEx) {
+  const factors = SCIENCE_RULES.userPersonalization?.bodyweightFactors || { default: 0.7 };
+  if (!dbEx) return factors.default;
+  return factors[dbEx.id] ?? factors.default;
+}

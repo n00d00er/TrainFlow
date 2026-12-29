@@ -1,17 +1,11 @@
-# TrainFlow v2.0 – Offline Trainingsplan (PWA)
+# TrainFlow v3.1 – Offline Trainingsplan (PWA)
 
-TrainFlow ist eine vollständig offline-fähige Trainingsplan-PWA für Smartphone und Desktop – ohne Login, ohne Server und ohne externe Abhängigkeiten, jetzt mit modularer wissenschaftlicher Trainings- und Übungsdatenbank.
+TrainFlow ist eine vollständig offline-fähige Trainingsplan-PWA für Smartphone und Desktop – ohne Login, ohne Server, ohne Profilzwang und ohne externe Abhängigkeiten.
 
-## Dateistruktur (komplettes Release)
-- `index.html` – App-Oberfläche & PWA-Einstiegspunkt
-- `app.js` – Hauptanwendung (Live-Training, Offline-Excel-/CSV-Import, Grafiken, Backups)
-- `core/science-engine.js` – Evidenzbasierter Plan-Assistent, Sport-Scheduler, fraktionale Analyse & Tipps-Engine
-- `data/science-rules.js` – Wissenschaftliche Regel- & Volumen-Datenbank (MEV/MAV/MRV, RIR, Pausen, Balance, Quellen)
-- `data/exercises.js` – 84 kuratierte Übungen über 21 Bewegungsmuster & 14 anatomische Muskeln inkl. Alternativen & Cues
-- `sw.js` – Service Worker (`trainflow-pwa-v2`) für komplettes Offline-Caching aller Module
-- `manifest.webmanifest`, `icon-192.png`, `icon-512.png`, `icon.svg`, `.nojekyll`
+## Neuerung in v3.1
+- **Kein Profilzwang:** Nutzer starten direkt auf der Plan-Auswahl (Excel/CSV-Import, Plan-Assistent, Eigenen Plan anlegen, Backup laden) und können mit neutralen Standardwerten sofort loslegen.
+- **Optionales Profil jederzeit nachrüstbar:** Über **👤 Profil (opt.)** im Header oder in den Einstellungen lassen sich persönliche Werte (Alter, Gewicht, Größe, Schlaf/Stress, Fokus, Gelenkschutz) freiwillig ergänzen – bestehende Pläne und Logs bleiben dabei nahtlos erhalten – oder jederzeit wieder auf neutrale Standardwerte zurücksetzen.
 
 ## Auf GitHub Pages aktualisieren / bereitstellen
-1. `trainflow-pwa-v2.zip` vollständig entpacken.
-2. Alle Dateien und die beiden Ordner (`core`, `data`) gemeinsam ins Hauptverzeichnis deines GitHub-Repositorys hochladen (**Add file → Upload files** → alles markieren & hineinziehen → **Commit changes** auf `main`).
-3. Bestehende lokale Pläne und Trainingslogs auf Handys bleiben automatisch erhalten; der neue Service Worker (`v2`) zeigt oben das Update-Banner an.
+1. `trainflow-pwa-v3.1.zip` vollständig entpacken.
+2. Alle Dateien samt den Ordnern `core` und `data` in deinen lokalen VS-Code-Projektordner kopieren (bestehende Dateien ersetzen) und über **Source Control → Commit → Sync Changes** auf `main` pushen.

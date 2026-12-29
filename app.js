@@ -1,9 +1,12 @@
 /**
- * TrainFlow PWA v2.0 – Hauptanwendung (ES-Modul)
- * 100 % offline, ohne Login, ohne externe Bibliotheken.
+ * TrainFlow PWA v3.1 – Hauptanwendung (ES-Modul)
+ * 100 % offline, optionales lokales Profil-System, evidenzbasierte Personalisierung.
  */
 
-import { SCIENCE_RULES } from './data/science-rules.js';
+import {
+  SCIENCE_RULES,
+  computePersonalProfileModifiers
+} from './data/science-rules.js';
 import {
   EXERCISES,
   findExerciseById,
@@ -12,13 +15,15 @@ import {
 } from './data/exercises.js';
 import {
   resolveDbExercise,
+  computeEffectiveSetLoad,
+  computeRelativeStrength,
   getSmartRestSec,
   generateSciencePlan,
   analyzePlanScience
 } from './core/science-engine.js';
 
 const STORAGE_KEY = 'trainflow_state_v1';
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const WEEKDAYS = [
   { idx: 1, short: 'Mo', name: 'Montag' },
@@ -56,31 +61,75 @@ function uid(prefix = 'id') {
   return prefix + '_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-3);
 }
 
-function defaultState() {
+function defaultSettings() {
   return {
-    schemaVersion: SCHEMA_VERSION,
-    plan: null,
-    logs: [],
-    activeSession: null,
-    settings: {
-      theme: 'auto',
-      autoBackup: true,
-      restSec: 90,
-      smartRest: true,
-      weightStep: 2.5,
-      soundEnabled: true,
-      lastBackupAt: null,
-      level: 'fortgeschritten',
-      goal: 'hypertrophie',
-      sportType: ''
-    }
+    theme: 'auto',
+    autoBackup: true,
+    restSec: 90,
+    smartRest: true,
+    weightStep: 2.5,
+    soundEnabled: true,
+    lastBackupAt: null
   };
 }
 
-let state = loadState();
+function defaultUserProfile(overrides = {}) {
+  return {
+    name: '',
+    age: null,
+    sex: 'neutral',           // 'female' | 'male' | 'neutral'
+    weightKg: null,
+    heightCm: null,
+    level: 'fortgeschritten', // 'einsteiger' | 'fortgeschritten' | 'erfahren'
+    goal: 'hypertrophie',     // 'hypertrophie' | 'kraft' | 'athletik' | 'zeiteffizient'
+    focus: 'balanced',        // 'balanced' | 'upper_back' | 'chest_arms' | 'legs_glutes' | 'shoulders'
+    recovery: 'normal',       // 'high' | 'normal' | 'limited'
+    avoidJoints: [],          // ['shoulder', 'knee', 'lowerBack']
+    sportType: '',
+    sportDays: [],
+    createdAt: new Date().toISOString(),
+    ...overrides
+  };
+}
+
+function createUserRecord(profileOverrides = {}, isCustomProfile = false) {
+  const id = uid('user');
+  return {
+    id,
+    isCustomProfile: Boolean(isCustomProfile),
+    profile: defaultUserProfile(profileOverrides),
+    plan: null,
+    logs: [],
+    activeSession: null,
+    settings: defaultSettings()
+  };
+}
+
+function defaultRootState() {
+  const guest = createUserRecord({}, false);
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    activeProfileId: guest.id,
+    profiles: { [guest.id]: guest }
+  };
+}
+
+function hasCustomProfileValues(p) {
+  if (!p) return false;
+  return Boolean(
+    (p.name && p.name !== 'Mein Profil') ||
+    p.age || p.weightKg || p.heightCm ||
+    (p.sex && p.sex !== 'neutral') ||
+    (p.focus && p.focus !== 'balanced') ||
+    (p.recovery && p.recovery !== 'normal') ||
+    (Array.isArray(p.avoidJoints) && p.avoidJoints.length > 0)
+  );
+}
+
+let rootState = loadRootState();
 let currentTab = 'workout';
 let statsMetric = 'maxWeight';
-let statsVolMode = 'fractional'; // 'fractional' | 'direct'
+let statsVolMode = 'fractional';
 let selectedStatsEx = '';
 let stopwatchInterval = null;
 let restInterval = null;
@@ -91,46 +140,109 @@ let waitingSw = null;
 let sharedPlanCandidate = null;
 let pendingFinishDiffs = [];
 
-function loadState() {
+function enrichPlanExercises(plan) {
+  if (!plan || !Array.isArray(plan.days)) return plan;
+  plan.days.forEach((d) => {
+    (d.exercises || []).forEach((ex) => {
+      if (!ex.dbId) {
+        const m = matchExerciseByName(ex.name);
+        if (m?.exercise) {
+          ex.dbId = m.exercise.id;
+          if (!ex.cue && m.exercise.cue) ex.cue = m.exercise.cue;
+        }
+      }
+    });
+  });
+  return plan;
+}
+
+function loadRootState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return defaultState();
-    return migrateState(JSON.parse(raw));
+    if (!raw) return defaultRootState();
+    return migrateRootState(JSON.parse(raw));
   } catch (e) {
     console.warn('Load failed:', e);
-    return defaultState();
+    return defaultRootState();
   }
 }
 
-function migrateState(data) {
-  const base = defaultState();
-  const merged = {
-    ...base,
-    ...data,
-    schemaVersion: SCHEMA_VERSION,
-    settings: { ...base.settings, ...(data?.settings || {}) },
-    logs: Array.isArray(data?.logs) ? data.logs : []
-  };
-  // Bestehende v1-Pläne sanft mit dbId / cue anreichern, ohne Werte zu überschreiben
-  if (merged.plan && Array.isArray(merged.plan.days)) {
-    merged.plan.days.forEach((d) => {
-      (d.exercises || []).forEach((ex) => {
-        if (!ex.dbId) {
-          const m = matchExerciseByName(ex.name);
-          if (m && m.exercise) {
-            ex.dbId = m.exercise.id;
-            if (!ex.cue && m.exercise.cue) ex.cue = m.exercise.cue;
-          }
-        }
-      });
-    });
+function migrateRootState(data) {
+  if (!data || typeof data !== 'object') return defaultRootState();
+
+  // v3 / v3.1 Multi-Profil-Struktur
+  if (data.profiles && typeof data.profiles === 'object') {
+    const cleanProfiles = {};
+    for (const [pid, rec] of Object.entries(data.profiles)) {
+      if (!rec || typeof rec !== 'object') continue;
+      const prof = defaultUserProfile(rec.profile || {});
+      const isCustom = typeof rec.isCustomProfile === 'boolean'
+        ? rec.isCustomProfile
+        : hasCustomProfileValues(prof);
+      cleanProfiles[pid] = {
+        id: rec.id || pid,
+        isCustomProfile: isCustom,
+        profile: prof,
+        plan: enrichPlanExercises(rec.plan || null),
+        logs: Array.isArray(rec.logs) ? rec.logs : [],
+        activeSession: rec.activeSession || null,
+        settings: { ...defaultSettings(), ...(rec.settings || {}) }
+      };
+    }
+    const ids = Object.keys(cleanProfiles);
+    if (!ids.length) return defaultRootState();
+    const activeId = (data.activeProfileId && cleanProfiles[data.activeProfileId])
+      ? data.activeProfileId
+      : ids[0];
+    return { schemaVersion: SCHEMA_VERSION, activeProfileId: activeId, profiles: cleanProfiles };
   }
-  return merged;
+
+  // Nahtlose Migration aus v1/v2 (ohne Profilzwang!)
+  if (data.plan || (Array.isArray(data.logs) && data.logs.length) || data.settings) {
+    const oldSet = data.settings || {};
+    const rec = createUserRecord({
+      name: '',
+      level: oldSet.level || data.plan?.meta?.level || 'fortgeschritten',
+      goal: oldSet.goal || data.plan?.meta?.goal || 'hypertrophie',
+      sportType: oldSet.sportType || data.plan?.meta?.sportType || '',
+      avoidJoints: Array.isArray(data.plan?.meta?.avoidJoints) ? data.plan.meta.avoidJoints : []
+    }, false);
+    rec.plan = enrichPlanExercises(data.plan || null);
+    rec.logs = Array.isArray(data.logs) ? data.logs : [];
+    rec.activeSession = data.activeSession || null;
+    rec.settings = { ...defaultSettings(), ...oldSet };
+    return {
+      schemaVersion: SCHEMA_VERSION,
+      activeProfileId: rec.id,
+      profiles: { [rec.id]: rec }
+    };
+  }
+
+  return defaultRootState();
+}
+
+function getActiveUser() {
+  if (!rootState.activeProfileId || !rootState.profiles[rootState.activeProfileId]) {
+    const ids = Object.keys(rootState.profiles || {});
+    if (ids.length) {
+      rootState.activeProfileId = ids[0];
+    } else {
+      const guest = createUserRecord({}, false);
+      rootState.profiles = { [guest.id]: guest };
+      rootState.activeProfileId = guest.id;
+    }
+  }
+  return rootState.profiles[rootState.activeProfileId];
+}
+
+function displayProfileName(u) {
+  if (!u || !u.isCustomProfile) return 'Standard (ohne Profil)';
+  return u.profile?.name || 'Mein Profil';
 }
 
 function saveState() {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(rootState));
   } catch (e) {
     showToast('Speicher voll – bitte Backup exportieren!');
   }
@@ -140,7 +252,8 @@ function saveState() {
    PWA SERVICE WORKER, INSTALL & THEME
    ============================================================================ */
 function applyTheme() {
-  const t = state.settings.theme || 'auto';
+  const u = getActiveUser();
+  const t = u?.settings?.theme || 'auto';
   if (t === 'auto') document.documentElement.removeAttribute('data-theme');
   else document.documentElement.setAttribute('data-theme', t);
 }
@@ -285,7 +398,8 @@ function guessMuscleFallback(name) {
    REST TIMER & STOPWATCH & WEB AUDIO
    ============================================================================ */
 function playBeep() {
-  if (!state.settings.soundEnabled) return;
+  const u = getActiveUser();
+  if (u && !u.settings.soundEnabled) return;
   try {
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
     [0, 0.18].forEach((delay) => {
@@ -304,7 +418,8 @@ function playBeep() {
 }
 
 function startRestTimer(seconds) {
-  restRemaining = seconds || state.settings.restSec || 90;
+  const u = getActiveUser();
+  restRemaining = seconds || u?.settings?.restSec || 90;
   document.getElementById('restBar').classList.add('visible');
   document.getElementById('restDisplay').textContent = formatDuration(restRemaining);
   clearInterval(restInterval);
@@ -334,15 +449,16 @@ function stopRestTimer() {
 function ensureStopwatchLoop() {
   clearInterval(stopwatchInterval);
   stopwatchInterval = setInterval(() => {
+    const u = getActiveUser();
     const el = document.getElementById('liveStopwatch');
-    if (el && state.activeSession) {
+    if (el && u?.activeSession) {
       el.textContent = formatDuration(getSessionElapsedSec());
     }
   }, 1000);
 }
 
 function getSessionElapsedSec() {
-  const s = state.activeSession;
+  const s = getActiveUser()?.activeSession;
   if (!s) return 0;
   let total = s.accumulatedSec || 0;
   if (s.running && s.startedAt) total += Math.floor((Date.now() - s.startedAt) / 1000);
@@ -350,7 +466,7 @@ function getSessionElapsedSec() {
 }
 
 function toggleStopwatch() {
-  const s = state.activeSession;
+  const s = getActiveUser()?.activeSession;
   if (!s) return;
   if (s.running) {
     s.accumulatedSec = getSessionElapsedSec();
@@ -362,6 +478,275 @@ function toggleStopwatch() {
   }
   saveState();
   render();
+}
+
+/* ============================================================================
+   OPTIONAL USER PROFILE FORMS & MANAGEMENT (100 % LOCAL)
+   ============================================================================ */
+function renderProfileFormFields(p, prefix = 'ep') {
+  const joints = Array.isArray(p.avoidJoints) ? p.avoidJoints : [];
+  const sDays = Array.isArray(p.sportDays) ? p.sportDays : [];
+  return `
+    <label class="field-label">Name / Spitzname (optional)</label>
+    <input id="${prefix}Name" value="${esc(p.name || '')}" placeholder="z. B. Alex (oder leer lassen)" style="margin-bottom:10px;" />
+
+    <div class="grid-3" style="margin-bottom:10px;">
+      <div>
+        <label class="field-label">Alter (opt.)</label>
+        <input id="${prefix}Age" type="number" min="12" max="100" placeholder="z. B. 28" value="${p.age ?? ''}" />
+      </div>
+      <div>
+        <label class="field-label">Gewicht kg (opt.)</label>
+        <input id="${prefix}Weight" type="number" step="0.5" min="30" max="250" placeholder="z. B. 75" value="${p.weightKg ?? ''}" />
+      </div>
+      <div>
+        <label class="field-label">Größe cm (opt.)</label>
+        <input id="${prefix}Height" type="number" min="120" max="230" placeholder="z. B. 178" value="${p.heightCm ?? ''}" />
+      </div>
+    </div>
+
+    <div class="grid-2" style="margin-bottom:10px;">
+      <div>
+        <label class="field-label">Profil / Geschlecht (opt.)</label>
+        <select id="${prefix}Sex">
+          <option value="neutral" ${p.sex === 'neutral' ? 'selected' : ''}>Neutral / Keine Angabe</option>
+          <option value="female" ${p.sex === 'female' ? 'selected' : ''}>Weiblich</option>
+          <option value="male" ${p.sex === 'male' ? 'selected' : ''}>Männlich</option>
+        </select>
+      </div>
+      <div>
+        <label class="field-label">Erfahrungslevel</label>
+        <select id="${prefix}Level">
+          <option value="einsteiger" ${p.level === 'einsteiger' ? 'selected' : ''}>Einsteiger (&lt;1 J.)</option>
+          <option value="fortgeschritten" ${p.level === 'fortgeschritten' ? 'selected' : ''}>Fortgeschritten (1–3 J.)</option>
+          <option value="erfahren" ${p.level === 'erfahren' ? 'selected' : ''}>Erfahren (3+ J.)</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="grid-2" style="margin-bottom:10px;">
+      <div>
+        <label class="field-label">Hauptziel</label>
+        <select id="${prefix}Goal">
+          ${Object.entries(SCIENCE_RULES.goals).map(([k, g]) => `<option value="${k}" ${p.goal === k ? 'selected' : ''}>${esc(g.label)}</option>`).join('')}
+        </select>
+      </div>
+      <div>
+        <label class="field-label">Schwerpunkt (Fokus)</label>
+        <select id="${prefix}Focus">
+          ${Object.entries(SCIENCE_RULES.userPersonalization.focusPresets).map(([k, f]) => `<option value="${k}" ${(p.focus || 'balanced') === k ? 'selected' : ''}>${esc(f.label)}</option>`).join('')}
+        </select>
+      </div>
+    </div>
+
+    <label class="field-label">Schlaf & Alltagsstress (steuert Volumen-Toleranz & RIR)</label>
+    <select id="${prefix}Recovery" style="margin-bottom:10px;">
+      ${Object.entries(SCIENCE_RULES.userPersonalization.recoveryProfiles).map(([k, r]) => `<option value="${k}" ${(p.recovery || 'normal') === k ? 'selected' : ''}>${esc(r.label)}</option>`).join('')}
+    </select>
+
+    <label class="field-label">Gelenk-Schonung (optional – dauerhaft in Plan & Tipps aktiv)</label>
+    <div class="row" style="gap:6px;margin-bottom:10px;">
+      <label class="chip-check"><input type="checkbox" class="${prefix}-joint-cb" value="shoulder" ${joints.includes('shoulder') ? 'checked' : ''} /> Schulter schonen</label>
+      <label class="chip-check"><input type="checkbox" class="${prefix}-joint-cb" value="knee" ${joints.includes('knee') ? 'checked' : ''} /> Knie schonen</label>
+      <label class="chip-check"><input type="checkbox" class="${prefix}-joint-cb" value="lowerBack" ${joints.includes('lowerBack') ? 'checked' : ''} /> Unteren Rücken schonen</label>
+    </div>
+
+    <label class="field-label">Regelmäßiger Zusatzsport (optional)</label>
+    <select id="${prefix}SportType" style="margin-bottom:8px;">
+      <option value="" ${!p.sportType ? 'selected' : ''}>Kein regelmäßiger Zusatzsport</option>
+      ${Object.entries(SCIENCE_RULES.sportIntegration).map(([k, s]) => `<option value="${k}" ${p.sportType === k ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}
+    </select>
+
+    <label class="field-label">Feste Sporttage (optional)</label>
+    <div class="row" style="gap:6px;margin-bottom:8px;">
+      ${WEEKDAYS.map((w) => `
+        <label class="chip-check">
+          <input type="checkbox" class="${prefix}-sport-cb" value="${w.idx}" ${sDays.includes(w.idx) ? 'checked' : ''} /> ${w.short}
+        </label>
+      `).join('')}
+    </div>
+  `;
+}
+
+function readProfileFormValues(prefix = 'ep') {
+  const name = (document.getElementById(`${prefix}Name`)?.value || '').trim();
+  const ageRaw = (document.getElementById(`${prefix}Age`)?.value || '').trim();
+  const wRaw = (document.getElementById(`${prefix}Weight`)?.value || '').trim();
+  const hRaw = (document.getElementById(`${prefix}Height`)?.value || '').trim();
+  return {
+    name,
+    age: ageRaw === '' ? null : Math.max(12, Math.min(100, Math.round(Number(ageRaw)))),
+    weightKg: wRaw === '' ? null : Math.max(30, Math.min(250, Number(wRaw))),
+    heightCm: hRaw === '' ? null : Math.max(120, Math.min(230, Math.round(Number(hRaw)))),
+    sex: document.getElementById(`${prefix}Sex`)?.value || 'neutral',
+    level: document.getElementById(`${prefix}Level`)?.value || 'fortgeschritten',
+    goal: document.getElementById(`${prefix}Goal`)?.value || 'hypertrophie',
+    focus: document.getElementById(`${prefix}Focus`)?.value || 'balanced',
+    recovery: document.getElementById(`${prefix}Recovery`)?.value || 'normal',
+    avoidJoints: Array.from(document.querySelectorAll(`.${prefix}-joint-cb:checked`)).map((c) => c.value),
+    sportType: document.getElementById(`${prefix}SportType`)?.value || '',
+    sportDays: Array.from(document.querySelectorAll(`.${prefix}-sport-cb:checked`)).map((c) => Number(c.value))
+  };
+}
+
+function openProfileEntry() {
+  const u = getActiveUser();
+  const allUsers = Object.values(rootState.profiles);
+  // Wenn nur der anonyme Standard-Bereich existiert -> direkt ins optionale Profil-Formular springen
+  if (allUsers.length === 1 && !u.isCustomProfile) {
+    openEditProfileModal(u.id);
+  } else {
+    openProfileManagerModal();
+  }
+}
+
+function openProfileManagerModal() {
+  const u = getActiveUser();
+  const allUsers = Object.values(rootState.profiles);
+  const mods = computePersonalProfileModifiers(u.profile);
+
+  openModal(`
+    <h3 style="margin:0 0 6px;">👤 Nutzer-Profile (optional & lokal)</h3>
+    <p class="small muted" style="margin-top:0;">Ein Profil ist keine Pflicht – du kannst TrainFlow jederzeit mit Standardwerten nutzen oder beliebig viele Profile lokal trennen.</p>
+
+    <div style="display:flex;flex-direction:column;gap:7px;margin-bottom:12px;">
+      ${allUsers.map((usr) => {
+        const isAct = usr.id === rootState.activeProfileId;
+        const metaParts = usr.isCustomProfile ? [
+          usr.profile.age ? `${usr.profile.age} J.` : null,
+          usr.profile.weightKg ? `${fmtNum(usr.profile.weightKg)} kg` : null,
+          usr.profile.heightCm ? `${usr.profile.heightCm} cm` : null,
+          usr.profile.level
+        ].filter(Boolean) : ['Neutrale Standardwerte'];
+        return `
+          <div class="row-between" style="padding:9px 11px;border:1px solid ${isAct ? 'var(--accent)' : 'var(--border-soft)'};border-radius:11px;background:${isAct ? 'var(--accent-soft)' : 'var(--surface-2)'};">
+            <div>
+              <div style="font-weight:750;font-size:0.92rem;">${esc(displayProfileName(usr))} ${isAct ? '<span class="badge badge-accent">Aktiv</span>' : ''}</div>
+              <div class="small muted">${esc(metaParts.join(' · '))} • ${usr.logs.length} Logs</div>
+            </div>
+            <div class="row" style="gap:5px;">
+              ${!isAct ? `<button class="btn btn-xs btn-primary" onclick="switchUserProfile('${usr.id}')">Wechseln</button>` : ''}
+              <button class="btn btn-xs" onclick="openEditProfileModal('${usr.id}')">${usr.isCustomProfile ? 'Bearbeiten' : 'Einrichten'}</button>
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+
+    ${u.isCustomProfile ? `
+      <div class="alert alert-info" style="margin-bottom:12px;">
+        <strong>Aktive Anpassungen für ${esc(displayProfileName(u))}:</strong><br/>
+        Volumen-Faktor: <strong>×${mods.volumeFactor.toFixed(2).replace('.', ',')}</strong> · Pausen-Faktor: <strong>×${mods.restFactor.toFixed(2).replace('.', ',')}</strong> · Mind.-RIR: <strong>${mods.minRirFloor}</strong>
+        ${mods.activeAdjustments.length ? `<ul style="margin:6px 0 0;padding-left:18px;">${mods.activeAdjustments.map((a) => `<li><strong>${esc(a.tag)}:</strong> ${esc(a.detail)}</li>`).join('')}</ul>` : '<div class="small" style="margin-top:4px;">Standard-Referenzwerte aktiv.</div>'}
+      </div>
+    ` : `
+      <div class="alert alert-info" style="margin-bottom:12px;">
+        Aktuell sind <strong>neutrale Standardwerte</strong> aktiv (Volumen ×1,00 · Pause ×1,00).
+      </div>
+    `}
+
+    <div class="row-between">
+      <button class="btn btn-sm btn-primary" onclick="openEditProfileModal(null)">+ Weiteres Profil anlegen</button>
+      <button class="btn btn-sm" onclick="closeModal()">Schließen</button>
+    </div>
+  `);
+}
+
+function openEditProfileModal(profileId) {
+  const existing = profileId ? rootState.profiles[profileId] : null;
+  const p = existing ? existing.profile : defaultUserProfile();
+  const isNewSeparate = !existing;
+  const isUpgradingGuest = Boolean(existing && !existing.isCustomProfile);
+  const canDeleteSeparate = Boolean(existing && Object.keys(rootState.profiles).length > 1);
+
+  openModal(`
+    <h3 style="margin:0 0 6px;">${isNewSeparate ? 'Neues Profil anlegen' : (isUpgradingGuest ? 'Persönliches Profil anlegen (optional)' : `Profil bearbeiten: ${esc(displayProfileName(existing))}`)}</h3>
+    <p class="small muted" style="margin-top:0;">Alle Angaben sind freiwillig und bleiben 100 % lokal auf diesem Gerät. ${isUpgradingGuest ? 'Dein bestehender Plan und Verlauf bleiben dabei erhalten.' : ''}</p>
+    ${renderProfileFormFields(p, 'ep')}
+    <div class="row-between" style="margin-top:12px;">
+      <div class="row" style="gap:6px;">
+        ${existing && existing.isCustomProfile ? `<button class="btn btn-sm" onclick="clearProfileToNeutral('${existing.id}')">Ohne Profil nutzen</button>` : ''}
+        ${canDeleteSeparate ? `<button class="btn btn-danger btn-sm" onclick="deleteUserProfile('${profileId}')">Löschen</button>` : ''}
+      </div>
+      <div class="row" style="gap:6px;">
+        <button class="btn" onclick="closeModal()">Abbrechen</button>
+        <button class="btn btn-primary" onclick="saveProfileModal('${profileId || ''}')">Speichern</button>
+      </div>
+    </div>
+  `);
+}
+
+function saveProfileModal(profileId) {
+  const vals = readProfileFormValues('ep');
+  const existingCount = Object.values(rootState.profiles).filter((x) => x.isCustomProfile).length;
+  if (!vals.name) {
+    vals.name = existingCount === 0 ? 'Mein Profil' : `Profil ${existingCount + 1}`;
+  }
+
+  if (profileId && rootState.profiles[profileId]) {
+    rootState.profiles[profileId].profile = {
+      ...rootState.profiles[profileId].profile,
+      ...vals
+    };
+    rootState.profiles[profileId].isCustomProfile = true;
+    saveState();
+    closeModal();
+    render();
+    showToast(`Profil „${vals.name}“ aktiv – Empfehlungen aktualisiert!`);
+  } else {
+    const rec = createUserRecord(vals, true);
+    rootState.profiles[rec.id] = rec;
+    rootState.activeProfileId = rec.id;
+    stopRestTimer();
+    saveState();
+    closeModal();
+    switchTab('workout');
+    showToast(`Neues Profil „${vals.name}“ angelegt!`);
+  }
+}
+
+function clearProfileToNeutral(profileId) {
+  const rec = rootState.profiles[profileId];
+  if (!rec) return;
+  rec.profile = defaultUserProfile({
+    level: rec.profile.level || 'fortgeschritten',
+    goal: rec.profile.goal || 'hypertrophie',
+    sportType: rec.profile.sportType || '',
+    sportDays: rec.profile.sportDays || []
+  });
+  rec.isCustomProfile = false;
+  saveState();
+  closeModal();
+  render();
+  showToast('Profil entfernt – neutrale Standardwerte aktiv (Plan & Logs behalten).');
+}
+
+function switchUserProfile(profileId) {
+  if (!rootState.profiles[profileId]) return;
+  rootState.activeProfileId = profileId;
+  selectedStatsEx = '';
+  stopRestTimer();
+  saveState();
+  closeModal();
+  render();
+  showToast(`Gewechselt zu: ${displayProfileName(rootState.profiles[profileId])}`);
+}
+
+function deleteUserProfile(profileId) {
+  if (Object.keys(rootState.profiles).length <= 1) {
+    clearProfileToNeutral(profileId);
+    return;
+  }
+  const name = displayProfileName(rootState.profiles[profileId]);
+  if (!confirm(`Profil „${name}“ inklusive eigenem Plan und Logs wirklich löschen?`)) return;
+  delete rootState.profiles[profileId];
+  if (rootState.activeProfileId === profileId) {
+    rootState.activeProfileId = Object.keys(rootState.profiles)[0] || null;
+  }
+  saveState();
+  closeModal();
+  render();
+  showToast(`Profil „${name}“ gelöscht.`);
 }
 
 /* ============================================================================
@@ -607,7 +992,6 @@ function buildImportPreview(rawSheets, planName) {
         if (rParsed.bracket) topParts.push('Klammer Wdh.: ' + rParsed.bracket);
         const topSetNote = topParts.join(' · ');
 
-        // Plausibilitätschecks
         let swappedHint = false;
         if (sets !== null && reps !== null && sets >= 10 && reps >= 35 && weight !== null && weight <= 8) {
           issues.push({
@@ -637,7 +1021,6 @@ function buildImportPreview(rawSheets, planName) {
         }
         seenNames.add(keyLower);
 
-        // Automatisches Matching mit der wissenschaftlichen Übungsdatenbank
         const dbMatch = matchExerciseByName(exName);
         const dbEx = dbMatch ? dbMatch.exercise : null;
         if (dbEx) dbMatchedCount++;
@@ -687,10 +1070,29 @@ function buildImportPreview(rawSheets, planName) {
 }
 
 /* ============================================================================
-   SHARE LINK (#plan=...) & EXPORT / IMPORT
+   PRIVACY-STRICT SHARE LINK (#plan=...) & EXPORT / IMPORT
    ============================================================================ */
+function sanitizePlanForSharing(planObj) {
+  if (!planObj) return null;
+  return {
+    id: planObj.id,
+    name: planObj.name,
+    days: (planObj.days || []).map((d) => ({
+      id: d.id,
+      name: d.name,
+      exercises: (d.exercises || []).map((ex) => ({
+        id: ex.id, dbId: ex.dbId || null, name: ex.name, muscle: ex.muscle,
+        weight: ex.weight, weightType: ex.weightType || '', equipment: ex.equipment || '',
+        sets: ex.sets, reps: ex.reps, topSetNote: ex.topSetNote || '',
+        note: ex.note || '', cue: ex.cue || '', maxedOut: Boolean(ex.maxedOut)
+      }))
+    })),
+    schedule: planObj.schedule || {}
+  };
+}
+
 async function encodePlanShareString(planObj) {
-  const payload = { schemaVersion: SCHEMA_VERSION, kind: 'plan-template', plan: planObj };
+  const payload = { schemaVersion: SCHEMA_VERSION, kind: 'plan-template', plan: sanitizePlanForSharing(planObj) };
   const raw = new TextEncoder().encode(JSON.stringify(payload));
   if (typeof CompressionStream !== 'undefined') {
     const cs = new CompressionStream('deflate-raw');
@@ -744,39 +1146,51 @@ function downloadFile(filename, content, mime) {
 }
 
 function exportFullBackup(isAuto = false) {
+  const u = getActiveUser();
   const today = new Date().toISOString().slice(0, 10);
+  const slug = u.isCustomProfile && u.profile.name
+    ? '_' + u.profile.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')
+    : '';
   const payload = {
     schemaVersion: SCHEMA_VERSION,
     kind: 'full-backup',
     exportedAt: new Date().toISOString(),
-    data: { plan: state.plan, logs: state.logs, settings: state.settings }
+    data: {
+      isCustomProfile: u.isCustomProfile,
+      profile: u.profile,
+      plan: u.plan,
+      logs: u.logs,
+      settings: u.settings
+    }
   };
-  state.settings.lastBackupAt = new Date().toISOString();
+  u.settings.lastBackupAt = new Date().toISOString();
   saveState();
-  downloadFile(`trainflow_backup_${today}.json`, JSON.stringify(payload, null, 2), 'application/json');
+  downloadFile(`trainflow${slug}_backup_${today}.json`, JSON.stringify(payload, null, 2), 'application/json');
   showToast(isAuto ? 'Auto-Backup gespeichert (.json)' : 'Voll-Backup exportiert (.json)');
 }
 
 function exportPlanTemplateJson() {
-  if (!state.plan) return;
-  const payload = { schemaVersion: SCHEMA_VERSION, kind: 'plan-template', plan: state.plan };
-  const slug = (state.plan.name || 'plan').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+  const u = getActiveUser();
+  if (!u?.plan) return;
+  const payload = { schemaVersion: SCHEMA_VERSION, kind: 'plan-template', plan: sanitizePlanForSharing(u.plan) };
+  const slug = (u.plan.name || 'plan').toLowerCase().replace(/[^a-z0-9]+/g, '_');
   downloadFile(`trainflow_plan_${slug}.json`, JSON.stringify(payload, null, 2), 'application/json');
-  showToast('Plan-Vorlage exportiert (ohne Logs)');
+  showToast('Plan-Vorlage exportiert (ohne Profil & Logs)');
 }
 
 async function copyShareLink() {
-  if (!state.plan) return;
+  const u = getActiveUser();
+  if (!u?.plan) return;
   try {
-    const encoded = await encodePlanShareString(state.plan);
+    const encoded = await encodePlanShareString(u.plan);
     const link = `${location.href.split('#')[0]}#plan=${encoded}`;
     if (navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(link);
-      showToast('Plan-Link kopiert! (ohne deine privaten Logs)');
+      showToast('Plan-Link kopiert! (ohne Profildaten & Logs)');
     } else {
       openModal(`
         <h3 style="margin-top:0;">Plan teilen</h3>
-        <p class="small muted">Kopiere diesen Link (enthält nur den Plan, keine Logs):</p>
+        <p class="small muted">Kopiere diesen Link (enthält nur den Plan – keine Profildaten oder Logs):</p>
         <textarea rows="4" readonly onclick="this.select()">${esc(link)}</textarea>
         <div class="row" style="justify-content:flex-end;margin-top:10px;">
           <button class="btn btn-primary" onclick="closeModal()">Fertig</button>
@@ -801,15 +1215,17 @@ function downloadCsvTemplate() {
 }
 
 function exportLogsCsv() {
-  if (!state.logs.length) { showToast('Noch keine Trainings-Logs vorhanden.'); return; }
-  const rows = ['Datum;Trainingstag;Dauer_Min;Übung;Muskelgruppe;Satz;Gewicht;Gewichtsart;Wdh;Erledigt'];
-  state.logs.forEach((l) => {
+  const u = getActiveUser();
+  if (!u?.logs?.length) { showToast('Noch keine Trainings-Logs vorhanden.'); return; }
+  const rows = ['Datum;Trainingstag;Dauer_Min;Übung;Muskelgruppe;Satz;Gewicht;Gewichtsart;Effektiv_kg;Wdh;Erledigt'];
+  u.logs.forEach((l) => {
     const mins = Math.round((l.durationSec || 0) / 60);
     (l.exercises || []).forEach((ex) => {
       (ex.sets || []).forEach((s, i) => {
+        const eff = computeEffectiveSetLoad(ex, s.weight, u.profile);
         rows.push([
           l.date.slice(0, 10), l.dayName, mins, ex.name, ex.muscle || '',
-          i + 1, s.weight ?? '', weightUnitShort(ex.weightType), s.reps ?? '', s.done ? 'Ja' : 'Nein'
+          i + 1, s.weight ?? '', weightUnitShort(ex.weightType), eff, s.reps ?? '', s.done ? 'Ja' : 'Nein'
         ].map((v) => `"${String(v).replace(/"/g, '""')}"`).join(';'));
       });
     });
@@ -825,7 +1241,7 @@ async function checkUrlHashImport() {
     const decoded = await decodePlanShareString(hash.slice(6));
     if (decoded?.plan && Array.isArray(decoded.plan.days)) {
       history.replaceState(null, '', location.pathname + location.search);
-      sharedPlanCandidate = decoded.plan;
+      sharedPlanCandidate = enrichPlanExercises(decoded.plan);
       openModal(`
         <h3 style="margin-top:0;">Geteilten Plan importieren?</h3>
         <p class="small">Plan: <strong>${esc(decoded.plan.name)}</strong> (${decoded.plan.days.length} Trainingstage)</p>
@@ -843,8 +1259,9 @@ async function checkUrlHashImport() {
 
 function confirmSharedPlanImport() {
   if (!sharedPlanCandidate) return;
-  state.plan = sharedPlanCandidate;
-  state.activeSession = null;
+  const u = getActiveUser();
+  u.plan = sharedPlanCandidate;
+  u.activeSession = null;
   sharedPlanCandidate = null;
   saveState();
   closeModal();
@@ -856,16 +1273,18 @@ function confirmSharedPlanImport() {
    WORKOUT SESSION LOGIC
    ============================================================================ */
 function getTodayScheduleInfo() {
-  if (!state.plan) return null;
+  const u = getActiveUser();
+  if (!u?.plan) return null;
   const todayIdx = new Date().getDay();
-  const entry = (state.plan.schedule && state.plan.schedule[todayIdx]) || { type: 'rest' };
+  const entry = (u.plan.schedule && u.plan.schedule[todayIdx]) || { type: 'rest' };
   const wd = WEEKDAYS.find((w) => w.idx === todayIdx) || { name: 'Heute' };
   return { weekdayName: wd.name, weekdayIdx: todayIdx, entry };
 }
 
 function getLastPerformance(exId, exName) {
-  for (let i = state.logs.length - 1; i >= 0; i--) {
-    const log = state.logs[i];
+  const u = getActiveUser();
+  for (let i = u.logs.length - 1; i >= 0; i--) {
+    const log = u.logs[i];
     const match = (log.exercises || []).find((e) => e.exId === exId || e.name.toLowerCase() === exName.toLowerCase());
     if (match?.sets?.some((s) => s.done)) {
       const doneSets = match.sets.filter((s) => s.done);
@@ -879,11 +1298,12 @@ function getLastPerformance(exId, exName) {
 }
 
 function startSessionForDay(dayId) {
-  if (!state.plan) return;
-  const day = state.plan.days.find((d) => d.id === dayId);
+  const u = getActiveUser();
+  if (!u?.plan) return;
+  const day = u.plan.days.find((d) => d.id === dayId);
   if (!day) return;
 
-  state.activeSession = {
+  u.activeSession = {
     dayId: day.id,
     dayName: day.name,
     startedAt: Date.now(),
@@ -923,7 +1343,7 @@ function startSessionForDay(dayId) {
 }
 
 function adjustSetVal(exIdx, setIdx, field, delta) {
-  const s = state.activeSession?.exercises?.[exIdx]?.sets?.[setIdx];
+  const s = getActiveUser()?.activeSession?.exercises?.[exIdx]?.sets?.[setIdx];
   if (!s) return;
   const cur = Number(s[field]) || 0;
   s[field] = Math.max(0, Math.round((cur + delta) * 10) / 10);
@@ -932,7 +1352,7 @@ function adjustSetVal(exIdx, setIdx, field, delta) {
 }
 
 function setDirectVal(exIdx, setIdx, field, raw) {
-  const s = state.activeSession?.exercises?.[exIdx]?.sets?.[setIdx];
+  const s = getActiveUser()?.activeSession?.exercises?.[exIdx]?.sets?.[setIdx];
   if (!s) return;
   const cleaned = String(raw).replace(',', '.').trim();
   s[field] = cleaned === '' ? '' : Number(cleaned);
@@ -940,79 +1360,92 @@ function setDirectVal(exIdx, setIdx, field, raw) {
 }
 
 function toggleSetDone(exIdx, setIdx) {
-  const ex = state.activeSession?.exercises?.[exIdx];
+  const u = getActiveUser();
+  const ex = u?.activeSession?.exercises?.[exIdx];
   const s = ex?.sets?.[setIdx];
   if (!s) return;
   s.done = !s.done;
   saveState();
   if (s.done) {
-    const rest = state.settings.smartRest
-      ? getSmartRestSec(state.settings.goal || state.plan?.meta?.goal, ex, state.settings.restSec || 90)
-      : (state.settings.restSec || 90);
+    const rest = u.settings.smartRest
+      ? getSmartRestSec(u.profile.goal || u.plan?.meta?.goal, ex, u.settings.restSec || 90, u.profile)
+      : (u.settings.restSec || 90);
     startRestTimer(rest);
   }
   render();
 }
 
 function toggleSessionCue(exIdx) {
-  const ex = state.activeSession?.exercises?.[exIdx];
+  const ex = getActiveUser()?.activeSession?.exercises?.[exIdx];
   if (!ex) return;
   ex.showCue = !ex.showCue;
   render();
 }
 
 function addSetToSessionEx(exIdx) {
-  const ex = state.activeSession?.exercises?.[exIdx];
+  const sess = getActiveUser()?.activeSession;
+  const ex = sess?.exercises?.[exIdx];
   if (!ex) return;
   const last = ex.sets[ex.sets.length - 1] || { weight: '', reps: 10 };
   ex.sets.push({ weight: last.weight, reps: last.reps, done: false, isTopSet: false });
-  state.activeSession.structureChanged = true;
+  sess.structureChanged = true;
   saveState();
   render();
 }
 
 function removeSetFromSessionEx(exIdx) {
-  const ex = state.activeSession?.exercises?.[exIdx];
+  const sess = getActiveUser()?.activeSession;
+  const ex = sess?.exercises?.[exIdx];
   if (!ex || ex.sets.length <= 1) return;
   ex.sets.pop();
-  state.activeSession.structureChanged = true;
+  sess.structureChanged = true;
   saveState();
   render();
 }
 
 function moveSessionEx(exIdx, dir) {
-  const arr = state.activeSession?.exercises;
+  const sess = getActiveUser()?.activeSession;
+  const arr = sess?.exercises;
   if (!arr) return;
   const to = exIdx + dir;
   if (to < 0 || to >= arr.length) return;
   [arr[exIdx], arr[to]] = [arr[to], arr[exIdx]];
-  state.activeSession.structureChanged = true;
+  sess.structureChanged = true;
   saveState();
   render();
 }
 
 function openSwapSessionExModal(exIdx) {
-  const ex = state.activeSession?.exercises?.[exIdx];
+  const u = getActiveUser();
+  const ex = u?.activeSession?.exercises?.[exIdx];
   if (!ex) return;
+  const avoidJoints = u.profile.avoidJoints || [];
   const dbEx = resolveDbExercise(ex);
-  const alts = dbEx ? getAlternatives(dbEx.id) : [];
-  const samePattern = dbEx ? EXERCISES.filter((e) => e.pattern === dbEx.pattern && e.id !== dbEx.id && !alts.some((a) => a.id === e.id)) : [];
-  const list = [...alts, ...samePattern].slice(0, 8);
+  const safeAlts = dbEx ? getAlternatives(dbEx.id, { avoidJoints }) : [];
+  const otherAlts = dbEx ? getAlternatives(dbEx.id).filter((a) => !safeAlts.some((s) => s.id === a.id)) : [];
+  const samePat = dbEx ? EXERCISES.filter((e) => e.pattern === dbEx.pattern && e.id !== dbEx.id && !safeAlts.some((a) => a.id === e.id) && !otherAlts.some((a) => a.id === e.id)) : [];
+  const list = [...safeAlts, ...otherAlts, ...samePat].slice(0, 8);
 
   openModal(`
     <h3 style="margin:0 0 6px;">Alternative für „${esc(ex.name)}“</h3>
-    <p class="small muted" style="margin-top:0;">Maschine besetzt oder Gelenk zwickt? Wähle eine gleichwertige Alternative aus der Datenbank (beim Abschließen fragt die App, ob der Tausch dauerhaft gilt).</p>
+    <p class="small muted" style="margin-top:0;">Maschine besetzt oder Gelenk zwickt? ${avoidJoints.length ? 'Gelenkschonende Varianten für dein Profil stehen ganz oben.' : 'Wähle eine gleichwertige Alternative aus der Datenbank.'}</p>
     ${list.length ? `
       <div style="display:flex;flex-direction:column;gap:7px;">
-        ${list.map((a) => `
-          <button class="option-card" style="padding:10px 12px;" onclick="applySessionExSwap(${exIdx}, '${a.id}')">
-            <div style="flex:1;">
-              <div style="font-weight:750;font-size:0.9rem;">${esc(a.name)}</div>
-              <div class="small muted">${esc(a.equipment)} · ${weightUnitShort(a.defaultWeightType)} ${a.lengthenedBias ? '· Dehnungsreiz' : ''}</div>
-              <div class="small muted" style="margin-top:2px;font-style:italic;">${esc(a.cue)}</div>
-            </div>
-          </button>
-        `).join('')}
+        ${list.map((a) => {
+          const isJointSafe = !avoidJoints.length || avoidJoints.every((j) => a.jointFriendly?.[j] !== false);
+          return `
+            <button class="option-card" style="padding:10px 12px;" onclick="applySessionExSwap(${exIdx}, '${a.id}')">
+              <div style="flex:1;">
+                <div style="font-weight:750;font-size:0.9rem;">
+                  ${esc(a.name)}
+                  ${avoidJoints.length && isJointSafe ? '<span class="badge badge-ok" style="font-size:0.65rem;padding:1px 6px;">Gelenkschonend</span>' : ''}
+                </div>
+                <div class="small muted">${esc(a.equipment)} · ${weightUnitShort(a.defaultWeightType)} ${a.lengthenedBias ? '· Dehnungsreiz' : ''}</div>
+                <div class="small muted" style="margin-top:2px;font-style:italic;">${esc(a.cue)}</div>
+              </div>
+            </button>
+          `;
+        }).join('')}
       </div>
     ` : `<div class="alert alert-info">Für diese freie Übung sind noch keine direkten Alternativen verknüpft.</div>`}
     <div class="row" style="justify-content:flex-end;margin-top:12px;">
@@ -1022,7 +1455,8 @@ function openSwapSessionExModal(exIdx) {
 }
 
 function applySessionExSwap(exIdx, newDbId) {
-  const ex = state.activeSession?.exercises?.[exIdx];
+  const sess = getActiveUser()?.activeSession;
+  const ex = sess?.exercises?.[exIdx];
   const alt = findExerciseById(newDbId);
   if (!ex || !alt) return;
   ex.dbId = alt.id;
@@ -1032,7 +1466,7 @@ function applySessionExSwap(exIdx, newDbId) {
   ex.weightType = alt.defaultWeightType;
   ex.cue = alt.cue;
   ex.sets.forEach((s) => { if (!s.done) s.weight = ''; });
-  state.activeSession.structureChanged = true;
+  sess.structureChanged = true;
   saveState();
   closeModal();
   render();
@@ -1040,9 +1474,10 @@ function applySessionExSwap(exIdx, newDbId) {
 }
 
 function openFinishWorkoutModal() {
-  const sess = state.activeSession;
+  const u = getActiveUser();
+  const sess = u?.activeSession;
   if (!sess) return;
-  const planDay = state.plan?.days.find((d) => d.id === sess.dayId);
+  const planDay = u.plan?.days.find((d) => d.id === sess.dayId);
 
   const diffs = [];
   sess.exercises.forEach((ex, idx) => {
@@ -1096,7 +1531,7 @@ function openFinishWorkoutModal() {
       </div>
     ` : `<div class="alert alert-ok" style="margin-top:10px;">Alle Werte entsprechen deinem gespeicherten Plan.</div>`}
     <div class="alert alert-info" style="margin-top:12px;margin-bottom:0;">
-      ${state.settings.autoBackup ? 'Auto-Sicherung ist aktiv: Nach dem Speichern wird automatisch dein aktuelles JSON-Backup heruntergeladen.' : 'Auto-Sicherung als Datei ist aus (lokal im Browser wird immer gespeichert).'}
+      ${u.settings.autoBackup ? 'Auto-Sicherung ist aktiv: Nach dem Speichern wird automatisch dein aktuelles JSON-Backup heruntergeladen.' : 'Auto-Sicherung als Datei ist aus (lokal im Browser wird immer gespeichert).'}
     </div>
     <div class="row" style="justify-content:flex-end;margin-top:14px;">
       <button class="btn" onclick="closeModal()">Zurück</button>
@@ -1106,9 +1541,10 @@ function openFinishWorkoutModal() {
 }
 
 function confirmFinishWorkout() {
-  const sess = state.activeSession;
+  const u = getActiveUser();
+  const sess = u?.activeSession;
   if (!sess) return;
-  const planDay = state.plan?.days.find((d) => d.id === sess.dayId);
+  const planDay = u.plan?.days.find((d) => d.id === sess.dayId);
 
   if (planDay) {
     document.querySelectorAll('.persist-diff-cb:checked').forEach((cb) => {
@@ -1146,35 +1582,36 @@ function confirmFinishWorkout() {
 
   let totalVolume = 0;
   sess.exercises.forEach((ex) => {
-    const mult = ex.weightType === 'per_side' ? 2 : 1;
     ex.sets.forEach((s) => {
       if (s.done && ex.weightType !== 'time') {
-        totalVolume += (Number(s.weight) || 0) * (Number(s.reps) || 0) * mult;
+        const effLoad = computeEffectiveSetLoad(ex, s.weight, u.profile);
+        totalVolume += effLoad * (Number(s.reps) || 0);
       }
     });
   });
 
-  state.logs.push({
+  u.logs.push({
     id: uid('log'),
     date: new Date().toISOString(),
     dayId: sess.dayId,
     dayName: sess.dayName,
     durationSec: getSessionElapsedSec(),
     totalVolume: Math.round(totalVolume),
+    bodyweightAtLog: u.profile.weightKg || null,
     exercises: sess.exercises.map((ex) => ({
       exId: ex.exId, dbId: ex.dbId, name: ex.name, muscle: ex.muscle, weightType: ex.weightType,
       sets: ex.sets.map((s) => ({ weight: s.weight === '' ? null : Number(s.weight), reps: Number(s.reps) || 0, done: Boolean(s.done) }))
     }))
   });
 
-  state.activeSession = null;
+  u.activeSession = null;
   stopRestTimer();
   saveState();
   closeModal();
   render();
   showToast('Training gespeichert!');
 
-  if (state.settings.autoBackup) {
+  if (u.settings.autoBackup) {
     setTimeout(() => exportFullBackup(true), 350);
   }
 }
@@ -1195,10 +1632,17 @@ function render() {
   applyTheme();
   updateOnlineBadge();
 
+  const u = getActiveUser();
   const headerName = document.getElementById('headerPlanName');
-  if (headerName) headerName.textContent = state.plan ? state.plan.name : 'Noch kein Plan aktiv';
+  if (headerName) headerName.textContent = u.plan ? u.plan.name : 'Bereit zum Start';
 
-  const analysis = analyzePlanScience(state.plan, state.logs, state.settings);
+  const userBtn = document.getElementById('userProfileBtn');
+  if (userBtn) {
+    userBtn.textContent = u.isCustomProfile ? `👤 ${u.profile.name || 'Profil'}` : '👤 Profil (opt.)';
+    userBtn.classList.remove('hidden');
+  }
+
+  const analysis = analyzePlanScience(u.plan, u.logs, u.settings, u.profile);
   const warnCount = analysis.tips.filter((t) => t.level === 'err' || t.level === 'warn' || t.level === 'ok').length;
   const badge = document.getElementById('tipsBadge');
   if (badge) {
@@ -1207,27 +1651,28 @@ function render() {
   }
 
   const main = document.getElementById('appMain');
-  if (!state.plan && currentTab !== 'settings') {
-    main.innerHTML = renderOnboarding();
+  if (!u.plan && currentTab !== 'settings') {
+    main.innerHTML = renderStartScreen(u);
     return;
   }
 
-  if (currentTab === 'workout') main.innerHTML = renderWorkoutTab();
-  else if (currentTab === 'plan') main.innerHTML = renderPlanTab();
-  else if (currentTab === 'stats') main.innerHTML = renderStatsTab(analysis);
-  else if (currentTab === 'tips') main.innerHTML = renderTipsTab(analysis);
-  else if (currentTab === 'settings') main.innerHTML = renderSettingsTab();
+  if (currentTab === 'workout') main.innerHTML = renderWorkoutTab(u);
+  else if (currentTab === 'plan') main.innerHTML = renderPlanTab(u);
+  else if (currentTab === 'stats') main.innerHTML = renderStatsTab(u, analysis);
+  else if (currentTab === 'tips') main.innerHTML = renderTipsTab(u, analysis);
+  else if (currentTab === 'settings') main.innerHTML = renderSettingsTab(u);
 }
 
-function renderOnboarding() {
+function renderStartScreen(u) {
+  const mods = computePersonalProfileModifiers(u.profile);
   return `
     <div class="card" style="text-align:center;padding:22px 16px;">
-      <div style="width:58px;height:58px;margin:0 auto 10px;border-radius:16px;overflow:hidden;">
+      <div style="width:56px;height:56px;margin:0 auto 10px;border-radius:16px;overflow:hidden;">
         <img src="./icon-192.png" alt="TrainFlow" style="width:100%;height:100%;display:block;" onerror="this.style.display='none'">
       </div>
-      <h2 style="margin:0 0 6px;font-size:1.3rem;">Willkommen bei TrainFlow v2</h2>
+      <h2 style="margin:0 0 6px;font-size:1.3rem;">${u.isCustomProfile ? `Willkommen, ${esc(u.profile.name)}` : 'Willkommen bei TrainFlow'}</h2>
       <p class="small muted" style="margin:0 auto;max-width:440px;">
-        100 % offline, ohne Login – jetzt mit evidenzbasierter Trainingsdatenbank (${EXERCISES.length} Übungen, fraktionale Volumen-Analyse & Sport-Integration).
+        100 % offline, ohne Login und direkt startklar – mit wissenschaftlicher Datenbank (${EXERCISES.length} Übungen) und optionalem Profil.
       </p>
     </div>
 
@@ -1236,7 +1681,7 @@ function renderOnboarding() {
         <div class="option-icon">📊</div>
         <div>
           <div style="font-weight:750;font-size:0.96rem;">Excel- oder CSV-Tabelle importieren</div>
-          <div class="small muted">Jedes Tabellenblatt wird als Trainingstag erkannt – inkl. automatischer Übungserkennung & Plausibilitätscheck.</div>
+          <div class="small muted">Jedes Tabellenblatt wird als Trainingstag erkannt – inkl. DB-Matching & Plausibilitätscheck (offline).</div>
         </div>
       </button>
 
@@ -1244,7 +1689,7 @@ function renderOnboarding() {
         <div class="option-icon">🧬</div>
         <div>
           <div style="font-weight:750;font-size:0.96rem;">Wissenschaftlicher Plan-Assistent</div>
-          <div class="small muted">Ziel, Tage, Zeitbudget, Equipment, Gelenk-Schonung & Zusatzsport angeben – TrainFlow erstellt einen evidenzbasierten Plan.</div>
+          <div class="small muted">Ziel, Tage, Zeitbudget, Equipment & optional Sport angeben – direkt einen evidenzbasierten Plan erhalten.</div>
         </div>
       </button>
 
@@ -1260,16 +1705,36 @@ function renderOnboarding() {
         <div class="option-icon">📥</div>
         <div>
           <div style="font-weight:750;font-size:0.96rem;">Backup oder Plan-Vorlage (.json) laden</div>
-          <div class="small muted">Vorhandenes TrainFlow-Backup wiederherstellen oder geteilte Plan-Datei öffnen.</div>
+          <div class="small muted">Vorhandenes Backup wiederherstellen oder geteilte Plan-Datei öffnen.</div>
         </div>
       </button>
     </div>
 
     <div class="card" style="margin-top:12px;">
+      ${u.isCustomProfile ? `
+        <div class="row-between">
+          <div>
+            <div style="font-weight:700;font-size:0.88rem;">👤 Profil aktiv: ${esc(displayProfileName(u))}</div>
+            <div class="small muted">Volumen ×${mods.volumeFactor.toFixed(2).replace('.', ',')} · Pause ×${mods.restFactor.toFixed(2).replace('.', ',')} · Mind.-RIR ${mods.minRirFloor}</div>
+          </div>
+          <button class="btn btn-sm" onclick="openProfileManagerModal()">Verwalten</button>
+        </div>
+      ` : `
+        <div class="row-between">
+          <div>
+            <div style="font-weight:700;font-size:0.88rem;">👤 Persönliches Profil (optional)</div>
+            <div class="small muted">Nicht nötig zum Loslegen – ergänzt auf Wunsch Alter, Gewicht, Schlaf & Gelenkschutz für genauere Vorschläge.</div>
+          </div>
+          <button class="btn btn-sm" onclick="openEditProfileModal('${u.id}')">Anlegen</button>
+        </div>
+      `}
+    </div>
+
+    <div class="card">
       <div class="row-between">
         <div>
-          <div style="font-weight:700;font-size:0.88rem;">Du willst deinen Plan am PC vorbereiten?</div>
-          <div class="small muted">Lade dir die fertige Vorlage herunter und importiere sie danach hier.</div>
+          <div style="font-weight:700;font-size:0.88rem;">Plan lieber am PC vorbereiten?</div>
+          <div class="small muted">Fertige CSV-Vorlage für Excel herunterladen.</div>
         </div>
         <button class="btn btn-sm" onclick="downloadCsvTemplate()">Vorlage (.csv)</button>
       </div>
@@ -1277,17 +1742,17 @@ function renderOnboarding() {
   `;
 }
 
-function renderWorkoutTab() {
+function renderWorkoutTab(u) {
   const info = getTodayScheduleInfo();
-  const days = state.plan.days || [];
-  const activeGoal = state.settings.goal || state.plan?.meta?.goal || 'hypertrophie';
+  const days = u.plan.days || [];
+  const activeGoal = u.profile.goal || u.plan?.meta?.goal || 'hypertrophie';
 
-  if (state.activeSession) {
-    const sess = state.activeSession;
+  if (u.activeSession) {
+    const sess = u.activeSession;
     const totalSets = sess.exercises.reduce((a, e) => a + e.sets.length, 0);
     const doneSets = sess.exercises.reduce((a, e) => a + e.sets.filter((s) => s.done).length, 0);
     const pct = totalSets ? Math.round((doneSets / totalSets) * 100) : 0;
-    const step = state.settings.weightStep || 2.5;
+    const step = u.settings.weightStep || 2.5;
 
     return `
       <div class="card">
@@ -1311,23 +1776,27 @@ function renderWorkoutTab() {
         <div class="row-between" style="margin-top:10px;">
           <div class="row" style="gap:4px;">
             <span class="small muted" style="font-weight:700;">Schritt:</span>
-            ${[1, 2.5, 5].map((st) => `<button class="step-chip ${step === st ? 'active' : ''}" onclick="setWeightStep(${st})">±${fmtNum(st)}</button>`).join('')}
+            ${[1, 1.25, 2.5, 5].map((st) => `<button class="step-chip ${step === st ? 'active' : ''}" onclick="setWeightStep(${st})">±${fmtNum(st)}</button>`).join('')}
           </div>
           <div class="row" style="gap:4px;">
             <span class="small muted" style="font-weight:700;">Pause:</span>
-            <button class="step-chip ${state.settings.smartRest ? 'active' : ''}" onclick="toggleSmartRest()">Auto</button>
-            ${[60, 90, 120, 180].map((sec) => `<button class="step-chip ${!state.settings.smartRest && (state.settings.restSec || 90) === sec ? 'active' : ''}" onclick="setRestPreset(${sec})">${sec}s</button>`).join('')}
+            <button class="step-chip ${u.settings.smartRest ? 'active' : ''}" onclick="toggleSmartRest()">Auto</button>
+            ${[60, 90, 120, 180].map((sec) => `<button class="step-chip ${!u.settings.smartRest && (u.settings.restSec || 90) === sec ? 'active' : ''}" onclick="setRestPreset(${sec})">${sec}s</button>`).join('')}
           </div>
         </div>
       </div>
 
       ${sess.exercises.map((ex, exIdx) => {
         const allDone = ex.sets.length > 0 && ex.sets.every((s) => s.done);
-        const missingW = ex.sets.every((s) => s.weight === '' || s.weight === null);
+        const missingW = ex.sets.every((s) => s.weight === '' || s.weight === null) && ex.weightType !== 'bodyweight_plus';
         const lastPerf = getLastPerformance(ex.exId, ex.name);
         const uLabel = weightUnitShort(ex.weightType);
-        const smartRest = getSmartRestSec(activeGoal, ex, state.settings.restSec || 90);
+        const smartRest = getSmartRestSec(activeGoal, ex, u.settings.restSec || 90, u.profile);
         const dbEx = resolveDbExercise(ex);
+        const hasJointConflict = Boolean(dbEx && (u.profile.avoidJoints || []).some((j) => dbEx.jointFriendly?.[j] === false));
+        const bwEffectiveHint = (ex.weightType === 'bodyweight_plus' && u.profile.weightKg)
+          ? `Effektiv inkl. BW: ~${fmtNum(computeEffectiveSetLoad(ex, ex.sets[0]?.weight || 0, u.profile))} kg`
+          : '';
         return `
           <div class="card ex-card ${allDone ? 'done' : (missingW ? 'missing-w' : '')}">
             <div class="row-between" style="align-items:flex-start;">
@@ -1338,6 +1807,7 @@ function renderWorkoutTab() {
                   ${ex.weightType ? `<span class="badge badge-sky">${esc(uLabel)}</span>` : ''}
                   ${ex.equipment ? `<span class="badge">${esc(ex.equipment)}</span>` : ''}
                   ${ex.maxedOut ? `<span class="badge badge-warn">Limit</span>` : ''}
+                  ${hasJointConflict ? `<span class="badge badge-err">Gelenk-Hinweis</span>` : ''}
                 </div>
               </div>
               <div class="row" style="gap:2px;">
@@ -1348,6 +1818,7 @@ function renderWorkoutTab() {
             </div>
 
             ${ex.topSetNote ? `<div class="small" style="margin-top:6px;color:var(--sky-text);font-weight:650;">Top-/Alt-Wert: ${esc(ex.topSetNote)}</div>` : ''}
+            ${bwEffectiveHint ? `<div class="small" style="margin-top:3px;color:var(--accent-text);">${esc(bwEffectiveHint)}</div>` : ''}
             ${lastPerf ? `<div class="small muted" style="margin-top:3px;">Letztes Mal (${lastPerf.date}): ${esc(lastPerf.summary)} ${uLabel}</div>` : ''}
             ${ex.note ? `<div class="small muted" style="margin-top:3px;font-style:italic;">${esc(ex.note)}</div>` : ''}
             ${ex.cue ? `
@@ -1361,7 +1832,7 @@ function renderWorkoutTab() {
 
             <div style="display:grid;grid-template-columns:28px 1.35fr 0.95fr 44px;gap:6px;font-size:0.7rem;font-weight:700;color:var(--muted);margin-top:8px;padding-bottom:3px;">
               <div style="text-align:center;">Satz</div>
-              <div style="text-align:center;">${ex.weightType === 'time' ? 'Dauer (Sek.)' : `Gewicht (${uLabel})`}</div>
+              <div style="text-align:center;">${ex.weightType === 'time' ? 'Dauer (Sek.)' : (ex.weightType === 'bodyweight_plus' ? 'Zusatz (kg)' : `Gewicht (${uLabel})`)}</div>
               <div style="text-align:center;">${ex.weightType === 'time' ? 'Runden' : 'Wdh.'}</div>
               <div style="text-align:center;">OK</div>
             </div>
@@ -1371,7 +1842,7 @@ function renderWorkoutTab() {
                 <div class="set-num ${s.isTopSet ? 'top-set' : ''}">${s.isTopSet ? 'T1' : (setIdx + 1)}</div>
                 <div class="stepper">
                   <button onclick="adjustSetVal(${exIdx},${setIdx},'weight',${-step})">−</button>
-                  <input type="number" step="0.5" inputmode="decimal" placeholder="?" value="${s.weight === '' || s.weight === null ? '' : s.weight}" onchange="setDirectVal(${exIdx},${setIdx},'weight',this.value)" />
+                  <input type="number" step="0.5" inputmode="decimal" placeholder="${ex.weightType === 'bodyweight_plus' ? '0' : '?'}" value="${s.weight === '' || s.weight === null ? '' : s.weight}" onchange="setDirectVal(${exIdx},${setIdx},'weight',this.value)" />
                   <button onclick="adjustSetVal(${exIdx},${setIdx},'weight',${step})">+</button>
                 </div>
                 <div class="stepper">
@@ -1410,7 +1881,7 @@ function renderWorkoutTab() {
   return `
     <div class="card">
       <div>
-        <span class="badge badge-accent">${esc(info.weekdayName)}</span>
+        <span class="badge badge-accent">${esc(info.weekdayName)}${u.isCustomProfile && u.profile.name ? ` • ${esc(u.profile.name)}` : ''}</span>
         <h2 style="margin:6px 0 4px;font-size:1.22rem;">
           ${suggestedDay ? `Heute vorgeschlagen: ${esc(suggestedDay.name)}` : (entry.type === 'sport' ? `Heute: ${esc(entry.label || 'Zusatzsport')}` : 'Heute: Ruhetag')}
         </h2>
@@ -1456,15 +1927,15 @@ function renderWorkoutTab() {
   `;
 }
 
-function renderPlanTab() {
-  const days = state.plan.days || [];
-  const sched = state.plan.schedule || {};
+function renderPlanTab(u) {
+  const days = u.plan.days || [];
+  const sched = u.plan.schedule || {};
 
   return `
     <div class="card">
       <div class="row-between">
         <div>
-          <h2 class="card-title">${esc(state.plan.name)}</h2>
+          <h2 class="card-title">${esc(u.plan.name)}</h2>
           <p class="card-sub">${days.length} Trainingstage • ${days.reduce((a, d) => a + d.exercises.length, 0)} Übungen • ${days.reduce((a, d) => a + d.exercises.reduce((x, y) => x + (Number(y.sets) || 0), 0), 0)} Sätze/Woche</p>
         </div>
         <button class="btn btn-sm" onclick="renamePlanPrompt()">Umbenennen</button>
@@ -1474,10 +1945,11 @@ function renderPlanTab() {
         <button class="btn btn-sm" onclick="document.getElementById('hiddenExcelInput').click()">📊 Excel/CSV importieren</button>
         <button class="btn btn-sm" onclick="openAssistantModal()">🧬 Assistent</button>
       </div>
-      ${state.plan.meta?.splitReason ? `
+      ${u.plan.meta?.splitReason ? `
         <div class="alert alert-info" style="margin:10px 0 0;font-size:0.8rem;">
-          <strong>Plan-Logik:</strong> ${esc(state.plan.meta.splitReason)}
-          ${state.plan.meta.sportRationale ? `<br/><strong>Sport-Puffer:</strong> ${esc(state.plan.meta.sportRationale)}` : ''}
+          <strong>Plan-Logik:</strong> ${esc(u.plan.meta.splitReason)}
+          ${u.plan.meta.personalizationSummary?.length ? `<br/><strong>Profil-Anpassung:</strong> ${esc(u.plan.meta.personalizationSummary.join(' · '))}` : ''}
+          ${u.plan.meta.sportRationale ? `<br/><strong>Sport-Puffer:</strong> ${esc(u.plan.meta.sportRationale)}` : ''}
         </div>
       ` : ''}
     </div>
@@ -1548,12 +2020,12 @@ function renderPlanTab() {
   `;
 }
 
-function renderStatsTab(analysis) {
-  const days = state.plan.days || [];
+function renderStatsTab(u, analysis) {
+  const days = u.plan.days || [];
   const weeklySets = days.reduce((sum, d) => sum + d.exercises.reduce((a, e) => a + (Number(e.sets) || 0), 0), 0);
-  const level = state.settings.level || state.plan?.meta?.level || 'fortgeschritten';
+  const level = u.profile.level || 'fortgeschritten';
+  const mods = analysis.modifiers || computePersonalProfileModifiers(u.profile);
 
-  // Volume visualization (Fractional 14 muscles with MEV/MAV/MRV vs Direct compact)
   let volChartHtml = '';
   if (statsVolMode === 'fractional') {
     const entries = Object.entries(analysis.volume.fractional || {})
@@ -1564,21 +2036,25 @@ function renderStatsTab(analysis) {
     const svgH = Math.max(80, entries.length * (barH + gap) + 14);
     volChartHtml = entries.length ? `
       <div class="small muted" style="margin-bottom:8px;">
-        Fraktionale Zählung (1,0 direkt / 0,5 synergistisch) für Level <strong>${esc(level)}</strong> • ${analysis.volume.matchedCount}/${analysis.volume.totalExercises} Übungen mit DB verknüpft.
+        ${u.isCustomProfile
+          ? `Personalisierte Zonen für <strong>${esc(displayProfileName(u))}</strong> (${esc(level)}, Volumen ×${mods.volumeFactor.toFixed(2).replace('.', ',')})`
+          : `Fraktionale Zonen (Standardwerte, Level <strong>${esc(level)}</strong>)`}
+        • ${analysis.volume.matchedCount}/${analysis.volume.totalExercises} DB-Match.
       </div>
       <svg viewBox="0 0 ${chartW} ${svgH}" style="width:100%;height:auto;display:block;">
         ${entries.map(([mId, val], idx) => {
           const tax = SCIENCE_RULES.muscleTaxonomy[mId];
           const zone = analysis.volume.zones[mId];
           const y = idx * (barH + gap) + 6;
-          const barMaxW = chartW - leftW - 92;
+          const barMaxW = chartW - leftW - 96;
           const w = Math.max(8, (val / maxVal) * barMaxW);
           const color = zone?.severity === 'warn' ? 'var(--warn)' : (zone?.zone === 'mav' || zone?.zone === 'mev_to_mav' ? 'var(--ok)' : 'var(--accent)');
           const labelShort = (tax?.label || mId).replace(/\s*\([^)]*\)/, '');
+          const zTag = zone?.zone === 'mav' ? 'MAV' : (zone?.zone === 'mev_to_mav' ? 'MEV+' : (zone?.zone === 'above_mrv' ? '>MRV' : (zone?.zone === 'mv_to_mev' || zone?.zone === 'below_mv' ? '<MEV' : 'Hoch')));
           return `
-            <text x="${leftW - 8}" y="${y + 17}" text-anchor="end" fill="var(--text)" font-size="11" font-weight="600">${esc(labelShort.length > 21 ? labelShort.slice(0, 20) + '…' : labelShort)}</text>
+            <text x="${leftW - 8}" y="${y + 17}" text-anchor="end" fill="var(--text)" font-size="11" font-weight="600">${esc(labelShort.length > 20 ? labelShort.slice(0, 19) + '…' : labelShort)}${zone?.isFocus ? ' ★' : ''}</text>
             <rect x="${leftW}" y="${y + 2}" width="${w}" height="${barH - 4}" rx="6" fill="${color}"></rect>
-            <text x="${leftW + w + 6}" y="${y + 17}" fill="var(--muted)" font-size="10.5" font-weight="700">${fmtNum(val)} (${zone?.zone === 'mav' ? 'MAV' : (zone?.zone === 'mev_to_mav' ? 'MEV+' : (zone?.zone === 'above_mrv' ? '>MRV' : (zone?.zone === 'mv_to_mev' || zone?.zone === 'below_mv' ? '<MEV' : 'Hoch')))})</text>
+            <text x="${leftW + w + 6}" y="${y + 17}" fill="var(--muted)" font-size="10.5" font-weight="700">${fmtNum(val)} (${zTag})</text>
           `;
         }).join('')}
       </svg>
@@ -1608,23 +2084,27 @@ function renderStatsTab(analysis) {
     ` : `<div class="small muted">Noch keine Übungen im Plan.</div>`;
   }
 
-  // Exercise progression SVG chart
   const allExNames = [];
   days.forEach((d) => d.exercises.forEach((e) => { if (!allExNames.includes(e.name)) allExNames.push(e.name); }));
-  state.logs.forEach((l) => (l.exercises || []).forEach((e) => { if (!allExNames.includes(e.name)) allExNames.push(e.name); }));
+  u.logs.forEach((l) => (l.exercises || []).forEach((e) => { if (!allExNames.includes(e.name)) allExNames.push(e.name); }));
   if (!selectedStatsEx && allExNames.length) selectedStatsEx = allExNames[0];
 
   const points = [];
-  state.logs.forEach((l) => {
+  u.logs.forEach((l) => {
     const ex = (l.exercises || []).find((e) => e.name === selectedStatsEx);
     if (!ex) return;
-    const done = (ex.sets || []).filter((s) => s.done && Number(s.weight) > 0);
+    const done = (ex.sets || []).filter((s) => s.done && ex.weightType !== 'time');
     if (!done.length) return;
-    const maxW = Math.max(...done.map((s) => Number(s.weight)));
-    const e1rm = Math.max(...done.map((s) => Number(s.weight) * (1 + (Number(s.reps) || 0) / 30)));
-    const vol = done.reduce((sum, s) => sum + (Number(s.weight) * (Number(s.reps) || 0) * (ex.weightType === 'per_side' ? 2 : 1)), 0);
-    points.push({ date: l.date.slice(5, 10), maxWeight: maxW, e1rm: Math.round(e1rm * 10) / 10, volume: Math.round(vol) });
+    const effLoads = done.map((s) => computeEffectiveSetLoad(ex, s.weight, u.profile));
+    const maxEff = Math.max(...effLoads);
+    if (maxEff <= 0) return;
+    const e1rm = Math.max(...done.map((s, i) => effLoads[i] * (1 + (Number(s.reps) || 0) / 30)));
+    const vol = done.reduce((sum, s, i) => sum + effLoads[i] * (Number(s.reps) || 0), 0);
+    points.push({ date: l.date.slice(5, 10), maxWeight: Math.round(maxEff * 10) / 10, e1rm: Math.round(e1rm * 10) / 10, volume: Math.round(vol) });
   });
+
+  const latestE1rm = points.length ? points[points.length - 1].e1rm : null;
+  const relStrength = latestE1rm ? computeRelativeStrength(latestE1rm, u.profile) : null;
 
   let progSvg = `<div class="small muted" style="padding:14px 0;">Schließe mindestens 1 Training mit dieser Übung ab, um den Fortschrittsverlauf zu sehen.</div>`;
   if (points.length >= 1) {
@@ -1655,15 +2135,15 @@ function renderStatsTab(analysis) {
     `;
   }
 
-  const totalLoggedVol = state.logs.reduce((a, l) => a + (Number(l.totalVolume) || 0), 0);
+  const totalLoggedVol = u.logs.reduce((a, l) => a + (Number(l.totalVolume) || 0), 0);
   const b = analysis.balance;
 
   return `
     <div class="grid-4" style="margin-bottom:12px;">
-      <div class="kpi-card"><div class="kpi-label">Einheiten</div><div class="kpi-val">${state.logs.length}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Einheiten</div><div class="kpi-val">${u.logs.length}</div></div>
       <div class="kpi-card"><div class="kpi-label">Sätze / Plan</div><div class="kpi-val">${weeklySets}</div></div>
       <div class="kpi-card"><div class="kpi-label">Gesamt-Tonnage</div><div class="kpi-val">${totalLoggedVol >= 1000 ? (totalLoggedVol / 1000).toFixed(1).replace('.', ',') + ' t' : totalLoggedVol + ' kg'}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Letztes Training</div><div class="kpi-val" style="font-size:1rem;">${state.logs.length ? state.logs[state.logs.length - 1].date.slice(0, 10) : '–'}</div></div>
+      <div class="kpi-card"><div class="kpi-label">${u.profile.weightKg ? 'Körpergewicht' : 'Letztes Training'}</div><div class="kpi-val" style="font-size:1.05rem;">${u.profile.weightKg ? `${fmtNum(u.profile.weightKg)} kg` : (u.logs.length ? u.logs[u.logs.length - 1].date.slice(0, 10) : '–')}</div></div>
     </div>
 
     <div class="card">
@@ -1672,12 +2152,13 @@ function renderStatsTab(analysis) {
           <h3 class="card-title">Fortschritt pro Übung</h3>
           <p class="card-sub">Entwicklung aus deinen abgeschlossenen Trainings-Logs.</p>
         </div>
+        ${relStrength ? `<span class="badge badge-accent">Relativkraft: ${relStrength.toFixed(2).replace('.', ',')} × BW</span>` : ''}
       </div>
       <select onchange="setStatsEx(this.value)" style="margin-bottom:8px;">
         ${allExNames.map((n) => `<option value="${esc(n)}" ${n === selectedStatsEx ? 'selected' : ''}>${esc(n)}</option>`).join('')}
       </select>
       <div class="row" style="gap:6px;margin-bottom:10px;">
-        <button class="btn btn-xs ${statsMetric === 'maxWeight' ? 'btn-primary' : ''}" onclick="setStatsMetric('maxWeight')">Max-Gewicht</button>
+        <button class="btn btn-xs ${statsMetric === 'maxWeight' ? 'btn-primary' : ''}" onclick="setStatsMetric('maxWeight')">Max-Last (kg)</button>
         <button class="btn btn-xs ${statsMetric === 'e1rm' ? 'btn-primary' : ''}" onclick="setStatsMetric('e1rm')">e1RM (Epley)</button>
         <button class="btn btn-xs ${statsMetric === 'volume' ? 'btn-primary' : ''}" onclick="setStatsMetric('volume')">Volumen (kg)</button>
       </div>
@@ -1724,10 +2205,10 @@ function renderStatsTab(analysis) {
 
     <div class="card">
       <div class="row-between" style="margin-bottom:8px;">
-        <h3 class="card-title">Trainingsverlauf (${state.logs.length})</h3>
-        ${state.logs.length ? `<button class="btn btn-xs" onclick="exportLogsCsv()">CSV-Export</button>` : ''}
+        <h3 class="card-title">Trainingsverlauf (${u.logs.length})</h3>
+        ${u.logs.length ? `<button class="btn btn-xs" onclick="exportLogsCsv()">CSV-Export</button>` : ''}
       </div>
-      ${state.logs.length ? state.logs.slice().reverse().map((l) => `
+      ${u.logs.length ? u.logs.slice().reverse().map((l) => `
         <div class="row-between" style="padding:9px 0;border-top:1px solid var(--border-soft);">
           <div>
             <div style="font-weight:700;font-size:0.9rem;">${esc(l.dayName)} • ${l.date.slice(0, 10)}</div>
@@ -1743,21 +2224,29 @@ function renderStatsTab(analysis) {
   `;
 }
 
-function renderTipsTab(analysis) {
+function renderTipsTab(u, analysis) {
   const tips = analysis.tips || [];
+  const mods = analysis.modifiers || computePersonalProfileModifiers(u.profile);
   const refs = SCIENCE_RULES.evidenceReferences || [];
   return `
     <div class="card">
       <div class="row-between">
         <div>
-          <h2 class="card-title">Evidenzbasierte Verbesserungsvorschläge</h2>
-          <p class="card-sub">100 % lokale Auswertung auf Basis von fraktionaler Satzzählung (1,0 / 0,5), Volumen-Zonen und deinen Logs.</p>
+          <h2 class="card-title">${u.isCustomProfile ? `Vorschläge für ${esc(displayProfileName(u))}` : 'Evidenzbasierte Verbesserungsvorschläge'}</h2>
+          <p class="card-sub">
+            ${u.isCustomProfile
+              ? '100 % lokal auf dein Profil, deine fraktionalen Volumen-Zonen und deine Logs zugeschnitten.'
+              : '100 % lokale Auswertung mit neutralen Standardwerten (optional über ein Profil feiner anpassbar).'}
+          </p>
         </div>
+        <button class="btn btn-xs" onclick="openEditProfileModal('${u.id}')">${u.isCustomProfile ? 'Profil anpassen' : 'Profil (opt.)'}</button>
       </div>
       <div class="row" style="gap:6px;margin-top:8px;">
-        <span class="badge badge-accent">Level: ${esc(state.settings.level || 'fortgeschritten')}</span>
-        <span class="badge badge-sky">Ziel: ${esc((SCIENCE_RULES.goals[state.settings.goal]?.label || 'Hypertrophie').split(' ')[0])}</span>
-        <span class="badge">DB-Match: ${analysis.volume.matchedCount}/${analysis.volume.totalExercises}</span>
+        <span class="badge badge-accent">Level: ${esc(u.profile.level)}</span>
+        <span class="badge badge-sky">Volumen: ×${mods.volumeFactor.toFixed(2).replace('.', ',')}</span>
+        <span class="badge">Pause: ×${mods.restFactor.toFixed(2).replace('.', ',')}</span>
+        ${u.profile.age ? `<span class="badge">${u.profile.age} J.</span>` : ''}
+        ${u.profile.weightKg ? `<span class="badge">${fmtNum(u.profile.weightKg)} kg</span>` : ''}
       </div>
     </div>
 
@@ -1774,7 +2263,7 @@ function renderTipsTab(analysis) {
       </div>
     `).join('') : `
       <div class="alert alert-ok">
-        <strong>Alles rund!</strong> Aktuell liegen Volumen, Balance und Reihenfolge im grünen Bereich.
+        <strong>Alles rund!</strong> Aktuell liegen Volumen, Balance, Gelenkschutz und Reihenfolge im grünen Bereich.
       </div>
     `}
 
@@ -1798,32 +2287,58 @@ function renderTipsTab(analysis) {
   `;
 }
 
-function renderSettingsTab() {
-  const t = state.settings.theme || 'auto';
+function renderSettingsTab(u) {
+  const t = u.settings.theme || 'auto';
+  const mods = computePersonalProfileModifiers(u.profile);
+  const profileCount = Object.keys(rootState.profiles).length;
+
   return `
     <div class="card">
-      <h2 class="card-title" style="margin-bottom:10px;">Trainingsprofil (für Analyse & Pausen)</h2>
-      <div class="grid-2" style="margin-bottom:10px;">
-        <div>
-          <label class="field-label">Erfahrungslevel (MEV/MAV/MRV)</label>
-          <select onchange="updateProfileSetting('level', this.value)">
-            <option value="einsteiger" ${state.settings.level === 'einsteiger' ? 'selected' : ''}>Einsteiger</option>
-            <option value="fortgeschritten" ${state.settings.level === 'fortgeschritten' ? 'selected' : ''}>Fortgeschritten</option>
-            <option value="erfahren" ${state.settings.level === 'erfahren' ? 'selected' : ''}>Erfahren</option>
-          </select>
+      ${u.isCustomProfile ? `
+        <div class="row-between" style="margin-bottom:8px;">
+          <div>
+            <h2 class="card-title">👤 Aktives Profil: ${esc(displayProfileName(u))}</h2>
+            <p class="card-sub">
+              ${[
+                u.profile.age ? `${u.profile.age} J.` : null,
+                u.profile.weightKg ? `${fmtNum(u.profile.weightKg)} kg` : null,
+                u.profile.heightCm ? `${u.profile.heightCm} cm` : null,
+                u.profile.level
+              ].filter(Boolean).join(' · ')}
+            </p>
+          </div>
+          <button class="btn btn-sm btn-primary" onclick="openEditProfileModal('${u.id}')">Bearbeiten</button>
         </div>
-        <div>
-          <label class="field-label">Hauptziel</label>
-          <select onchange="updateProfileSetting('goal', this.value)">
-            ${Object.entries(SCIENCE_RULES.goals).map(([k, g]) => `<option value="${k}" ${state.settings.goal === k ? 'selected' : ''}>${esc(g.label)}</option>`).join('')}
-          </select>
+        <div class="small muted" style="margin-bottom:10px;">
+          Volumen-Faktor ×${mods.volumeFactor.toFixed(2).replace('.', ',')} · Pausen-Faktor ×${mods.restFactor.toFixed(2).replace('.', ',')} · Mind.-RIR ${mods.minRirFloor}
         </div>
-      </div>
-      <label class="field-label">Zusatzsport-Profil (für Regenerations-Checks)</label>
-      <select onchange="updateProfileSetting('sportType', this.value)">
-        <option value="" ${!state.settings.sportType ? 'selected' : ''}>Kein regelmäßiger Zusatzsport</option>
-        ${Object.entries(SCIENCE_RULES.sportIntegration).map(([k, s]) => `<option value="${k}" ${state.settings.sportType === k ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}
-      </select>
+        <button class="btn btn-sm btn-block" onclick="openProfileManagerModal()">Profile verwalten / wechseln (${profileCount} lokal)</button>
+      ` : `
+        <div class="row-between" style="margin-bottom:8px;">
+          <div>
+            <h2 class="card-title">👤 Persönliches Profil (optional)</h2>
+            <p class="card-sub">Aktuell laufen neutrale Standardwerte. Lege optional persönliche Daten für genauere Empfehlungen an.</p>
+          </div>
+          <button class="btn btn-sm btn-primary" onclick="openEditProfileModal('${u.id}')">Anlegen</button>
+        </div>
+        <div class="grid-2" style="margin-top:8px;">
+          <div>
+            <label class="field-label">Level (für Analyse)</label>
+            <select onchange="updateQuickProfileField('level', this.value)">
+              <option value="einsteiger" ${u.profile.level === 'einsteiger' ? 'selected' : ''}>Einsteiger</option>
+              <option value="fortgeschritten" ${u.profile.level === 'fortgeschritten' ? 'selected' : ''}>Fortgeschritten</option>
+              <option value="erfahren" ${u.profile.level === 'erfahren' ? 'selected' : ''}>Erfahren</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Ziel (für Pausen & Tipps)</label>
+            <select onchange="updateQuickProfileField('goal', this.value)">
+              ${Object.entries(SCIENCE_RULES.goals).map(([k, g]) => `<option value="${k}" ${u.profile.goal === k ? 'selected' : ''}>${esc(g.label)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        ${profileCount > 1 ? `<button class="btn btn-sm btn-block" style="margin-top:10px;" onclick="openProfileManagerModal()">Profile verwalten / wechseln (${profileCount} lokal)</button>` : ''}
+      `}
     </div>
 
     <div class="card">
@@ -1836,23 +2351,23 @@ function renderSettingsTab() {
       </div>
 
       <label class="checkbox-row" style="border-top:1px solid var(--border-soft);">
-        <input type="checkbox" ${state.settings.smartRest ? 'checked' : ''} onchange="updateBoolSetting('smartRest', this.checked)" />
+        <input type="checkbox" ${u.settings.smartRest ? 'checked' : ''} onchange="updateBoolSetting('smartRest', this.checked)" />
         <div>
           <div style="font-weight:700;font-size:0.88rem;">Intelligenter Pausentimer je Übung</div>
-          <div class="small muted">Wählt automatisch längere Pausen bei schweren Grundübungen (z. B. 150s) und kürzere bei Isolationen (z. B. 75s).</div>
+          <div class="small muted">Berechnet Satzpausen automatisch anhand von Ziel, Übungsermüdung und ggf. Profil.</div>
         </div>
       </label>
 
       <label class="checkbox-row">
-        <input type="checkbox" ${state.settings.autoBackup ? 'checked' : ''} onchange="updateBoolSetting('autoBackup', this.checked)" />
+        <input type="checkbox" ${u.settings.autoBackup ? 'checked' : ''} onchange="updateBoolSetting('autoBackup', this.checked)" />
         <div>
           <div style="font-weight:700;font-size:0.88rem;">Auto-Sicherung nach jedem Training (.json)</div>
-          <div class="small muted">Stößt beim Abschließen automatisch einen Backup-Download an (zusätzlich zum lokalen App-Speicher).</div>
+          <div class="small muted">Stößt beim Abschließen automatisch einen Backup-Download an (zusätzlich zum lokalen Speicher).</div>
         </div>
       </label>
 
       <label class="checkbox-row" style="border-bottom:none;">
-        <input type="checkbox" ${state.settings.soundEnabled ? 'checked' : ''} onchange="updateBoolSetting('soundEnabled', this.checked)" />
+        <input type="checkbox" ${u.settings.soundEnabled ? 'checked' : ''} onchange="updateBoolSetting('soundEnabled', this.checked)" />
         <div>
           <div style="font-weight:700;font-size:0.88rem;">Ton & Vibration bei Pausentimer-Ende</div>
           <div class="small muted">Kurzes Signal, sobald die Satzpause abgelaufen ist.</div>
@@ -1862,23 +2377,23 @@ function renderSettingsTab() {
 
     <div class="card">
       <h3 class="card-title" style="margin-bottom:8px;">Plan teilen & Backups</h3>
-      <p class="small muted" style="margin-top:0;">Plan-Vorlagen enthalten nur deine Struktur – niemals deine privaten Trainingslogs.</p>
+      <p class="small muted" style="margin-top:0;">Plan-Vorlagen und Share-Links enthalten <strong>niemals</strong> deine Profildaten oder Trainingslogs.</p>
       <div style="display:flex;flex-direction:column;gap:8px;">
-        ${state.plan ? `<button class="btn btn-primary" onclick="copyShareLink()">🔗 Plan als Link teilen (ohne Logs)</button>` : ''}
-        ${state.plan ? `<button class="btn" onclick="exportPlanTemplateJson()">📄 Plan-Vorlage exportieren (.json)</button>` : ''}
-        <button class="btn" onclick="exportFullBackup(false)">💾 Voll-Backup sichern (Plan + Logs .json)</button>
+        ${u.plan ? `<button class="btn btn-primary" onclick="copyShareLink()">🔗 Plan als Link teilen (anonym, ohne Logs)</button>` : ''}
+        ${u.plan ? `<button class="btn" onclick="exportPlanTemplateJson()">📄 Plan-Vorlage exportieren (.json)</button>` : ''}
+        <button class="btn" onclick="exportFullBackup(false)">💾 Voll-Backup sichern (.json)</button>
         <button class="btn" onclick="exportLogsCsv()">📈 Trainingsverlauf als Excel-CSV</button>
         <button class="btn" onclick="document.getElementById('hiddenJsonInput').click()">📥 Backup oder Plan (.json) laden</button>
         <button class="btn" onclick="document.getElementById('hiddenExcelInput').click()">📊 Neuen Plan aus Excel/CSV importieren</button>
         <button class="btn" onclick="downloadCsvTemplate()">📋 Leere Excel-Vorlage (.csv)</button>
       </div>
-      ${state.settings.lastBackupAt ? `<div class="small muted" style="margin-top:10px;">Letztes Datei-Backup: ${state.settings.lastBackupAt.slice(0, 16).replace('T', ' ')}</div>` : ''}
+      ${u.settings.lastBackupAt ? `<div class="small muted" style="margin-top:10px;">Letztes Datei-Backup: ${u.settings.lastBackupAt.slice(0, 16).replace('T', ' ')}</div>` : ''}
     </div>
 
     <div class="card">
-      <h3 class="card-title" style="margin-bottom:6px;">TrainFlow PWA v2.0</h3>
+      <h3 class="card-title" style="margin-bottom:6px;">TrainFlow PWA v3.1</h3>
       <div class="small muted">
-        Datenbank: ${EXERCISES.length} Übungen · ${Object.keys(SCIENCE_RULES.movementPatterns).length} Bewegungsmuster · ${Object.keys(SCIENCE_RULES.muscleTaxonomy).length} Zielmuskeln.<br/>
+        Datenbank: ${EXERCISES.length} Übungen · ${Object.keys(SCIENCE_RULES.movementPatterns).length} Muster · ${SCIENCE_RULES.evidenceReferences.length} Studien-Referenzen.<br/>
         • <strong>Android (Chrome):</strong> „App installieren“ oder Menü (⋮) → <em>App installieren</em>.<br/>
         • <strong>iPhone (Safari):</strong> Teilen (⬆️) → <em>Zum Home-Bildschirm</em>.
       </div>
@@ -1915,10 +2430,7 @@ async function handleSpreadsheetFile(event) {
   }
 }
 
-function updatePendingImportName(val) {
-  if (pendingImport) pendingImport.planName = val;
-}
-
+function updatePendingImportName(val) { if (pendingImport) pendingImport.planName = val; }
 function togglePendingSheet(sIdx, checked) {
   if (!pendingImport?.sheets?.[sIdx]) return;
   pendingImport.sheets[sIdx].selected = checked;
@@ -1982,10 +2494,7 @@ function renderImportPreviewModal() {
   `);
 }
 
-function cancelSpreadsheetImport() {
-  pendingImport = null;
-  closeModal();
-}
+function cancelSpreadsheetImport() { pendingImport = null; closeModal(); }
 
 function autoFixSwappedCols(sIdx) {
   const sh = pendingImport?.sheets?.[sIdx];
@@ -2005,49 +2514,71 @@ function autoFixSwappedCols(sIdx) {
 }
 
 function finalizeSpreadsheetImport() {
+  const u = getActiveUser();
   if (!pendingImport) return;
   const chosen = pendingImport.sheets.filter((s) => s.selected && s.exercises.length > 0);
   if (!chosen.length) { showToast('Bitte mindestens ein Blatt mit Übungen wählen.'); return; }
 
   const schedule = {};
   WEEKDAYS.forEach((w) => { schedule[w.idx] = { type: 'rest' }; });
-  const autoSlots = [1, 3, 5, 6, 2, 4, 0];
-  chosen.forEach((d, i) => {
-    if (autoSlots[i] !== undefined) schedule[autoSlots[i]] = { type: 'day', dayId: d.id };
+  (u.profile.sportDays || []).forEach((wIdx) => {
+    schedule[wIdx] = { type: 'sport', label: u.profile.sportType === 'volleyball_ballsport' ? 'Volleyball / Ballsport' : 'Zusatzsport' };
   });
+  const autoSlots = [1, 3, 5, 6, 2, 4, 0];
+  let di = 0;
+  for (const sl of autoSlots) {
+    if (di >= chosen.length) break;
+    if (schedule[sl].type === 'rest') {
+      schedule[sl] = { type: 'day', dayId: chosen[di].id };
+      di++;
+    }
+  }
 
-  state.plan = {
+  u.plan = {
     id: uid('plan'),
     name: pendingImport.planName || 'Mein Trainingsplan',
     days: chosen.map((d) => ({ id: d.id, name: d.name, exercises: d.exercises.map(({ swappedHint, rawTriple, ...clean }) => clean) })),
     schedule
   };
-  state.activeSession = null;
+  u.activeSession = null;
   pendingImport = null;
   saveState();
   closeModal();
   switchTab('plan');
-  showToast('Plan importiert! Prüfe kurz die Wochentage.');
+  showToast('Plan importiert! Prüfe kurz Wochentage & Tipps.');
 }
 
 function openAssistantModal() {
+  const u = getActiveUser();
+  const p = u.profile;
+  const mods = computePersonalProfileModifiers(p);
+  const joints = p.avoidJoints || [];
+  const sDays = p.sportDays || [];
+
   openModal(`
     <h3 style="margin:0 0 6px;">🧬 Wissenschaftlicher Plan-Assistent</h3>
-    <p class="small muted" style="margin-top:0;">Erstellt deinen Plan dynamisch aus ${EXERCISES.length} Übungen, fraktionalen Volumen-Zonen und Sport-Regenerationsregeln.</p>
+    ${u.isCustomProfile ? `
+      <div class="alert alert-info" style="font-size:0.8rem;">
+        Vorbefüllt aus dem Profil <strong>${esc(displayProfileName(u))}</strong>:
+        Volumen ×${mods.volumeFactor.toFixed(2).replace('.', ',')} · Pause ×${mods.restFactor.toFixed(2).replace('.', ',')} · Mind.-RIR ${mods.minRirFloor}${p.heightCm ? ` · ${p.heightCm} cm` : ''}.
+      </div>
+    ` : `
+      <p class="small muted" style="margin-top:0;">Erstellt deinen Plan dynamisch aus ${EXERCISES.length} Übungen, fraktionalen Volumen-Zonen und Sport-Regeln (ohne Profil mit neutralen Standardwerten).</p>
+    `}
 
     <div class="grid-2" style="margin-bottom:10px;">
       <div>
         <label class="field-label">Hauptziel</label>
         <select id="astGoal">
-          ${Object.entries(SCIENCE_RULES.goals).map(([k, g]) => `<option value="${k}" ${k === state.settings.goal ? 'selected' : ''}>${esc(g.label)}</option>`).join('')}
+          ${Object.entries(SCIENCE_RULES.goals).map(([k, g]) => `<option value="${k}" ${k === p.goal ? 'selected' : ''}>${esc(g.label)}</option>`).join('')}
         </select>
       </div>
       <div>
         <label class="field-label">Erfahrung</label>
         <select id="astLevel">
-          <option value="einsteiger" ${state.settings.level === 'einsteiger' ? 'selected' : ''}>Einsteiger</option>
-          <option value="fortgeschritten" ${state.settings.level === 'fortgeschritten' ? 'selected' : ''}>Fortgeschritten</option>
-          <option value="erfahren" ${state.settings.level === 'erfahren' ? 'selected' : ''}>Erfahren</option>
+          <option value="einsteiger" ${p.level === 'einsteiger' ? 'selected' : ''}>Einsteiger</option>
+          <option value="fortgeschritten" ${p.level === 'fortgeschritten' ? 'selected' : ''}>Fortgeschritten</option>
+          <option value="erfahren" ${p.level === 'erfahren' ? 'selected' : ''}>Erfahren</option>
         </select>
       </div>
     </div>
@@ -2082,39 +2613,49 @@ function openAssistantModal() {
       </select>
     </div>
 
-    <label class="field-label">Verfügbares Equipment</label>
-    <select id="astEquip" style="margin-bottom:10px;">
-      <option value="studio">Komplettes Fitnessstudio (Freihantel + Maschinen)</option>
-      <option value="maschinen">Vorwiegend Maschinen & Kabelzug</option>
-      <option value="hanteln">Kurzhanteln & Bank (Homegym)</option>
-      <option value="home">Nur Körpergewicht / Minimal-Equipment</option>
-    </select>
+    <div class="grid-2" style="margin-bottom:10px;">
+      <div>
+        <label class="field-label">Equipment</label>
+        <select id="astEquip">
+          <option value="studio">Studio (Freihantel + Maschinen)</option>
+          <option value="maschinen">Maschinen & Kabel</option>
+          <option value="hanteln">Kurzhanteln (Homegym)</option>
+          <option value="home">Nur Körpergewicht</option>
+        </select>
+      </div>
+      <div>
+        <label class="field-label">Schwerpunkt (Fokus)</label>
+        <select id="astFocus">
+          ${Object.entries(SCIENCE_RULES.userPersonalization.focusPresets).map(([k, f]) => `<option value="${k}" ${(p.focus || 'balanced') === k ? 'selected' : ''}>${esc(f.label)}</option>`).join('')}
+        </select>
+      </div>
+    </div>
 
-    <label class="field-label">Gelenk-Schonung (optional – filtert belastende Varianten heraus)</label>
+    <label class="field-label">Gelenk-Schonung (optional)</label>
     <div class="row" style="gap:6px;margin-bottom:10px;">
-      <label class="chip-check"><input type="checkbox" class="ast-joint-cb" value="shoulder" /> Schulter schonen</label>
-      <label class="chip-check"><input type="checkbox" class="ast-joint-cb" value="knee" /> Knie schonen</label>
-      <label class="chip-check"><input type="checkbox" class="ast-joint-cb" value="lowerBack" /> Unteren Rücken schonen</label>
+      <label class="chip-check"><input type="checkbox" class="ast-joint-cb" value="shoulder" ${joints.includes('shoulder') ? 'checked' : ''} /> Schulter</label>
+      <label class="chip-check"><input type="checkbox" class="ast-joint-cb" value="knee" ${joints.includes('knee') ? 'checked' : ''} /> Knie</label>
+      <label class="chip-check"><input type="checkbox" class="ast-joint-cb" value="lowerBack" ${joints.includes('lowerBack') ? 'checked' : ''} /> Unterer Rücken</label>
     </div>
 
     <label class="field-label">Zusatzsport-Profil (optional)</label>
     <select id="astSportType" style="margin-bottom:8px;">
-      <option value="">Kein fester Zusatzsport</option>
-      ${Object.entries(SCIENCE_RULES.sportIntegration).map(([k, s]) => `<option value="${k}" ${k === state.settings.sportType ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}
+      <option value="" ${!p.sportType ? 'selected' : ''}>Kein fester Zusatzsport</option>
+      ${Object.entries(SCIENCE_RULES.sportIntegration).map(([k, s]) => `<option value="${k}" ${k === p.sportType ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}
     </select>
 
-    <label class="field-label">Feste Zusatzsport-Tage (Beintraining hält automatisch Puffer)</label>
+    <label class="field-label">Feste Zusatzsport-Tage (optional)</label>
     <div class="row" style="gap:6px;margin-bottom:14px;">
       ${WEEKDAYS.map((w) => `
         <label class="chip-check">
-          <input type="checkbox" class="ast-sport-cb" value="${w.idx}" /> ${w.short}
+          <input type="checkbox" class="ast-sport-cb" value="${w.idx}" ${sDays.includes(w.idx) ? 'checked' : ''} /> ${w.short}
         </label>
       `).join('')}
     </div>
 
     <div class="row" style="justify-content:flex-end;">
       <button class="btn" onclick="closeModal()">Abbrechen</button>
-      <button class="btn btn-primary" onclick="applyAssistantPlan()">Wissenschaftlichen Plan erstellen</button>
+      <button class="btn btn-primary" onclick="applyAssistantPlan()">${u.isCustomProfile ? `Plan für ${esc(displayProfileName(u))} erstellen` : 'Plan erstellen'}</button>
     </div>
   `);
 }
@@ -2125,26 +2666,32 @@ function toggleAstSplitRow() {
 }
 
 function applyAssistantPlan() {
+  const u = getActiveUser();
   const goal = document.getElementById('astGoal').value;
   const level = document.getElementById('astLevel').value;
   const daysPerWeek = Number(document.getElementById('astDays').value);
   const timeBudget = document.getElementById('astBudget').value;
   const splitStyle = document.getElementById('astSplitStyle')?.value || 'auto';
   const equipmentProfile = document.getElementById('astEquip').value;
+  const focus = document.getElementById('astFocus').value;
   const avoidJoints = Array.from(document.querySelectorAll('.ast-joint-cb:checked')).map((c) => c.value);
   const sportType = document.getElementById('astSportType').value;
   const sportDays = Array.from(document.querySelectorAll('.ast-sport-cb:checked')).map((c) => Number(c.value));
 
+  u.profile.goal = goal;
+  u.profile.level = level;
+  u.profile.focus = focus;
+  u.profile.avoidJoints = avoidJoints;
+  u.profile.sportType = sportType;
+  u.profile.sportDays = sportDays;
+
   const result = generateSciencePlan({
     goal, level, daysPerWeek, splitStyle, timeBudget,
-    equipmentProfile, avoidJoints, sportType, sportDays
-  });
+    equipmentProfile, focus, avoidJoints, sportType, sportDays
+  }, u.profile);
 
-  state.plan = result.plan;
-  state.settings.goal = goal;
-  state.settings.level = level;
-  state.settings.sportType = sportType;
-  state.activeSession = null;
+  u.plan = result.plan;
+  u.activeSession = null;
   saveState();
   closeModal();
   switchTab('plan');
@@ -2152,12 +2699,13 @@ function applyAssistantPlan() {
 }
 
 function startBlankPlan() {
+  const u = getActiveUser();
   const d1 = { id: uid('day'), name: 'Tag 1', exercises: [] };
   const schedule = {};
   WEEKDAYS.forEach((w) => { schedule[w.idx] = { type: 'rest' }; });
   schedule[1] = { type: 'day', dayId: d1.id };
-  state.plan = { id: uid('plan'), name: 'Mein Trainingsplan', days: [d1], schedule };
-  state.activeSession = null;
+  u.plan = { id: uid('plan'), name: 'Mein Trainingsplan', days: [d1], schedule };
+  u.activeSession = null;
   saveState();
   switchTab('plan');
   showToast('Leerer Plan angelegt – füge jetzt Übungen hinzu.');
@@ -2170,17 +2718,27 @@ async function handleJsonFile(event) {
   try {
     const parsed = JSON.parse(await file.text());
     if (parsed.kind === 'full-backup' && parsed.data) {
-      state = migrateState({
-        plan: parsed.data.plan || null,
-        logs: Array.isArray(parsed.data.logs) ? parsed.data.logs : [],
-        settings: { ...state.settings, ...(parsed.data.settings || {}) }
+      const u = getActiveUser();
+      const restoredProfile = defaultUserProfile(parsed.data.profile || {
+        level: parsed.data.settings?.level || 'fortgeschritten',
+        goal: parsed.data.settings?.goal || 'hypertrophie',
+        sportType: parsed.data.settings?.sportType || ''
       });
+      u.profile = restoredProfile;
+      u.isCustomProfile = typeof parsed.data.isCustomProfile === 'boolean'
+        ? parsed.data.isCustomProfile
+        : hasCustomProfileValues(restoredProfile);
+      u.plan = enrichPlanExercises(parsed.data.plan || null);
+      u.logs = Array.isArray(parsed.data.logs) ? parsed.data.logs : [];
+      u.settings = { ...defaultSettings(), ...(parsed.data.settings || {}) };
+      u.activeSession = null;
       saveState();
       render();
       showToast('Voll-Backup wiederhergestellt!');
     } else if (parsed.kind === 'plan-template' && parsed.plan) {
-      state.plan = parsed.plan;
-      state.activeSession = null;
+      const u = getActiveUser();
+      u.plan = enrichPlanExercises(parsed.plan);
+      u.activeSession = null;
       saveState();
       switchTab('plan');
       showToast('Plan-Vorlage importiert!');
@@ -2193,7 +2751,8 @@ async function handleJsonFile(event) {
 }
 
 function openEditExerciseModal(dayId, exId) {
-  const day = state.plan?.days.find((d) => d.id === dayId);
+  const u = getActiveUser();
+  const day = u?.plan?.days.find((d) => d.id === dayId);
   if (!day) return;
   const ex = exId ? day.exercises.find((e) => e.id === exId) : {
     id: null, dbId: null, name: '', muscle: 'Brust', weight: '', weightType: '', equipment: '',
@@ -2218,18 +2777,9 @@ function openEditExerciseModal(dayId, exId) {
     </select>
 
     <div class="grid-3" style="margin-bottom:8px;">
-      <div>
-        <label class="field-label">Gewicht</label>
-        <input id="exWeight" type="number" step="0.5" placeholder="?" value="${ex.weight === null || ex.weight === undefined ? '' : ex.weight}" />
-      </div>
-      <div>
-        <label class="field-label">Sätze</label>
-        <input id="exSets" type="number" min="1" max="15" value="${ex.sets || 3}" />
-      </div>
-      <div>
-        <label class="field-label">Wdh.</label>
-        <input id="exReps" type="number" min="1" max="120" value="${ex.reps || 10}" />
-      </div>
+      <div><label class="field-label">Gewicht</label><input id="exWeight" type="number" step="0.5" placeholder="?" value="${ex.weight === null || ex.weight === undefined ? '' : ex.weight}" /></div>
+      <div><label class="field-label">Sätze</label><input id="exSets" type="number" min="1" max="15" value="${ex.sets || 3}" /></div>
+      <div><label class="field-label">Wdh.</label><input id="exReps" type="number" min="1" max="120" value="${ex.reps || 10}" /></div>
     </div>
 
     <div class="grid-2" style="margin-bottom:8px;">
@@ -2285,7 +2835,7 @@ function fillFromDbPicker(dbId) {
 }
 
 function saveExerciseModal(dayId, exId) {
-  const day = state.plan?.days.find((d) => d.id === dayId);
+  const day = getActiveUser()?.plan?.days.find((d) => d.id === dayId);
   if (!day) return;
   const name = document.getElementById('exName').value.trim();
   if (!name) { showToast('Bitte einen Übungsnamen eingeben.'); return; }
@@ -2319,7 +2869,7 @@ function saveExerciseModal(dayId, exId) {
 }
 
 function deleteExercise(dayId, exId) {
-  const day = state.plan?.days.find((d) => d.id === dayId);
+  const day = getActiveUser()?.plan?.days.find((d) => d.id === dayId);
   if (!day) return;
   day.exercises = day.exercises.filter((e) => e.id !== exId);
   saveState();
@@ -2329,7 +2879,7 @@ function deleteExercise(dayId, exId) {
 }
 
 function movePlanEx(dayId, idx, dir) {
-  const day = state.plan?.days.find((d) => d.id === dayId);
+  const day = getActiveUser()?.plan?.days.find((d) => d.id === dayId);
   if (!day) return;
   const to = idx + dir;
   if (to < 0 || to >= day.exercises.length) return;
@@ -2370,38 +2920,30 @@ function fillSessionExFromDb(dbId) {
 }
 
 function confirmAddSessionEx() {
+  const sess = getActiveUser()?.activeSession;
   const name = document.getElementById('sessExName').value.trim();
-  if (!name || !state.activeSession) return;
+  if (!name || !sess) return;
   const wRaw = document.getElementById('sessExW').value.trim();
   const sCount = Math.max(1, Number(document.getElementById('sessExS').value) || 3);
   const reps = Math.max(1, Number(document.getElementById('sessExR').value) || 12);
   const dbEx = matchExerciseByName(name)?.exercise || null;
 
-  state.activeSession.exercises.push({
-    exId: uid('ex'),
-    dbId: dbEx ? dbEx.id : null,
-    name,
+  sess.exercises.push({
+    exId: uid('ex'), dbId: dbEx ? dbEx.id : null, name,
     muscle: dbEx ? dbEx.uiGroup : guessMuscleFallback(name),
-    weightType: dbEx?.defaultWeightType || '',
-    equipment: dbEx?.equipment || '',
-    origWeight: null,
-    origSets: sCount,
-    origReps: reps,
-    topSetNote: '',
-    note: '',
-    cue: dbEx?.cue || '',
-    maxedOut: false,
-    showCue: false,
+    weightType: dbEx?.defaultWeightType || '', equipment: dbEx?.equipment || '',
+    origWeight: null, origSets: sCount, origReps: reps, topSetNote: '', note: '',
+    cue: dbEx?.cue || '', maxedOut: false, showCue: false,
     sets: Array.from({ length: sCount }, () => ({ weight: wRaw === '' ? '' : Number(wRaw), reps, done: false, isTopSet: false }))
   });
-  state.activeSession.structureChanged = true;
+  sess.structureChanged = true;
   saveState();
   closeModal();
   render();
 }
 
 function openSwitchDayConfirm() {
-  const days = state.plan?.days || [];
+  const days = getActiveUser()?.plan?.days || [];
   openModal(`
     <h3 style="margin:0 0 6px;">Trainingstag wechseln</h3>
     <p class="small muted">Wähle einen anderen Tag (aktueller Fortschritt wird ersetzt):</p>
@@ -2413,19 +2955,20 @@ function openSwitchDayConfirm() {
 }
 
 function discardActiveSession() {
+  const u = getActiveUser();
   if (!confirm('Aktuelle Trainingseinheit wirklich verwerfen?')) return;
-  state.activeSession = null;
+  u.activeSession = null;
   stopRestTimer();
   saveState();
   render();
 }
 
 function viewLogDetails(logId) {
-  const l = state.logs.find((x) => x.id === logId);
+  const l = getActiveUser()?.logs.find((x) => x.id === logId);
   if (!l) return;
   openModal(`
     <h3 style="margin:0 0 4px;">${esc(l.dayName)} • ${l.date.slice(0, 10)}</h3>
-    <div class="small muted" style="margin-bottom:10px;">Dauer: ${Math.round((l.durationSec || 0) / 60)} Min. • Volumen: ${l.totalVolume} kg</div>
+    <div class="small muted" style="margin-bottom:10px;">Dauer: ${Math.round((l.durationSec || 0) / 60)} Min. • Volumen: ${l.totalVolume} kg${l.bodyweightAtLog ? ` • BW: ${fmtNum(l.bodyweightAtLog)} kg` : ''}</div>
     ${(l.exercises || []).map((ex) => `
       <div style="padding:7px 0;border-top:1px solid var(--border-soft);">
         <div style="font-weight:700;font-size:0.9rem;">${esc(ex.name)}</div>
@@ -2439,38 +2982,44 @@ function viewLogDetails(logId) {
 }
 
 function deleteLog(logId) {
+  const u = getActiveUser();
   if (!confirm('Diesen Trainingseintrag löschen?')) return;
-  state.logs = state.logs.filter((l) => l.id !== logId);
+  u.logs = u.logs.filter((l) => l.id !== logId);
   saveState();
   render();
 }
 
 function updateWeekdaySchedule(wIdx, val) {
-  if (!state.plan.schedule) state.plan.schedule = {};
-  if (val === 'rest') state.plan.schedule[wIdx] = { type: 'rest' };
-  else if (val === 'sport') state.plan.schedule[wIdx] = { type: 'sport', label: 'Volleyball' };
-  else if (val.startsWith('day:')) state.plan.schedule[wIdx] = { type: 'day', dayId: val.slice(4) };
+  const u = getActiveUser();
+  if (!u?.plan) return;
+  if (!u.plan.schedule) u.plan.schedule = {};
+  if (val === 'rest') u.plan.schedule[wIdx] = { type: 'rest' };
+  else if (val === 'sport') u.plan.schedule[wIdx] = { type: 'sport', label: u.profile.sportType === 'volleyball_ballsport' ? 'Volleyball' : 'Sport' };
+  else if (val.startsWith('day:')) u.plan.schedule[wIdx] = { type: 'day', dayId: val.slice(4) };
   saveState();
   render();
 }
 
 function updateWeekdaySportLabel(wIdx, label) {
-  if (state.plan?.schedule?.[wIdx]) {
-    state.plan.schedule[wIdx].label = label.trim() || 'Sport';
+  const u = getActiveUser();
+  if (u?.plan?.schedule?.[wIdx]) {
+    u.plan.schedule[wIdx].label = label.trim() || 'Sport';
     saveState();
   }
 }
 
 function addNewDayPrompt() {
+  const u = getActiveUser();
+  if (!u?.plan) return;
   const name = prompt('Name des neuen Trainingstags (z. B. Push, Pull, Beine, Ganzkörper):');
   if (!name || !name.trim()) return;
-  state.plan.days.push({ id: uid('day'), name: name.trim(), exercises: [] });
+  u.plan.days.push({ id: uid('day'), name: name.trim(), exercises: [] });
   saveState();
   render();
 }
 
 function renameDayPrompt(dayId) {
-  const d = state.plan?.days.find((x) => x.id === dayId);
+  const d = getActiveUser()?.plan?.days.find((x) => x.id === dayId);
   if (!d) return;
   const name = prompt('Neuer Name für den Trainingstag:', d.name);
   if (!name || !name.trim()) return;
@@ -2480,47 +3029,52 @@ function renameDayPrompt(dayId) {
 }
 
 function deleteDay(dayId) {
-  if (!confirm('Diesen Trainingstag wirklich löschen?')) return;
-  state.plan.days = state.plan.days.filter((d) => d.id !== dayId);
-  Object.keys(state.plan.schedule || {}).forEach((k) => {
-    if (state.plan.schedule[k]?.dayId === dayId) state.plan.schedule[k] = { type: 'rest' };
+  const u = getActiveUser();
+  if (!u?.plan || !confirm('Diesen Trainingstag wirklich löschen?')) return;
+  u.plan.days = u.plan.days.filter((d) => d.id !== dayId);
+  Object.keys(u.plan.schedule || {}).forEach((k) => {
+    if (u.plan.schedule[k]?.dayId === dayId) u.plan.schedule[k] = { type: 'rest' };
   });
   saveState();
   render();
 }
 
 function renamePlanPrompt() {
-  const name = prompt('Name deines Trainingsplans:', state.plan?.name || '');
+  const u = getActiveUser();
+  if (!u?.plan) return;
+  const name = prompt('Name deines Trainingsplans:', u.plan.name || '');
   if (!name || !name.trim()) return;
-  state.plan.name = name.trim();
+  u.plan.name = name.trim();
   saveState();
   render();
 }
 
-function setTheme(t) { state.settings.theme = t; saveState(); render(); }
-function setWeightStep(st) { state.settings.weightStep = st; saveState(); render(); }
-function setRestPreset(sec) { state.settings.smartRest = false; state.settings.restSec = sec; saveState(); render(); }
-function toggleSmartRest() { state.settings.smartRest = !state.settings.smartRest; saveState(); render(); }
+function setTheme(t) { const u = getActiveUser(); u.settings.theme = t; saveState(); render(); }
+function setWeightStep(st) { const u = getActiveUser(); u.settings.weightStep = st; saveState(); render(); }
+function setRestPreset(sec) { const u = getActiveUser(); u.settings.smartRest = false; u.settings.restSec = sec; saveState(); render(); }
+function toggleSmartRest() { const u = getActiveUser(); u.settings.smartRest = !u.settings.smartRest; saveState(); render(); }
 function setStatsEx(val) { selectedStatsEx = val; render(); }
 function setStatsMetric(m) { statsMetric = m; render(); }
 function setStatsVolMode(m) { statsVolMode = m; render(); }
-function updateProfileSetting(key, val) { state.settings[key] = val; saveState(); render(); showToast('Profil aktualisiert'); }
-function updateBoolSetting(key, val) { state.settings[key] = Boolean(val); saveState(); showToast('Einstellung gespeichert'); }
+function updateQuickProfileField(key, val) { const u = getActiveUser(); u.profile[key] = val; saveState(); render(); showToast('Einstellung aktualisiert'); }
+function updateBoolSetting(key, val) { const u = getActiveUser(); u.settings[key] = Boolean(val); saveState(); showToast('Einstellung gespeichert'); }
 
 function resetAllData() {
-  if (!confirm('Wirklich alle Pläne und Logs auf diesem Gerät löschen? Exportiere ggf. vorher ein Backup!')) return;
+  if (!confirm('Wirklich alle lokalen Daten (Pläne, Logs & Profile) auf diesem Gerät löschen?')) return;
   localStorage.removeItem(STORAGE_KEY);
-  state = defaultState();
+  rootState = defaultRootState();
   stopRestTimer();
   switchTab('workout');
   showToast('Alle lokalen Daten gelöscht');
 }
 
 /* ============================================================================
-   GLOBAL WINDOW BINDINGS FOR INLINE EVENT HANDLERS
+   GLOBAL WINDOW BINDINGS
    ============================================================================ */
 Object.assign(window, {
   applySwUpdate, triggerInstall, switchTab, closeModal,
+  openProfileEntry, openProfileManagerModal, openEditProfileModal,
+  saveProfileModal, clearProfileToNeutral, switchUserProfile, deleteUserProfile,
   adjustRest, stopRestTimer, startRestTimer, toggleStopwatch,
   handleSpreadsheetFile, handleJsonFile, downloadCsvTemplate,
   exportFullBackup, exportPlanTemplateJson, exportLogsCsv, copyShareLink,
@@ -2538,7 +3092,7 @@ Object.assign(window, {
   viewLogDetails, deleteLog,
   setTheme, setWeightStep, setRestPreset, toggleSmartRest,
   setStatsEx, setStatsMetric, setStatsVolMode,
-  updateProfileSetting, updateBoolSetting, resetAllData
+  updateQuickProfileField, updateBoolSetting, resetAllData
 });
 
 /* ============================================================================

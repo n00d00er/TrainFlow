@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>TrainFlow – Offline Trainingsplan</title>
-  <meta name="description" content="Offline-fähiger Trainingsplan-Tracker mit wissenschaftlicher Datenbank, Excel-Import, Plan-Assistent, Grafiken und Verbesserungsvorschlägen." />
+  <meta name="description" content="Offline-fähiger Trainingsplan-Tracker mit persönlichen Nutzerprofilen, wissenschaftlicher Datenbank, Excel-Import, Plan-Assistent, Grafiken und Verbesserungsvorschlägen." />
   <meta name="theme-color" content="#0F766E" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#0F172A" media="(prefers-color-scheme: dark)" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -346,6 +346,7 @@
     </div>
   </div>
   <div class="header-actions">
+    <button id="userProfileBtn" class="btn btn-xs hidden" onclick="openProfileEntry()" title="Profil verwalten / wechseln">👤 Profil</button>
     <button id="installAppBtn" class="btn btn-xs btn-primary hidden" onclick="triggerInstall()">App installieren</button>
     <span id="onlineBadge" class="status-pill">Offline bereit</span>
   </div>
