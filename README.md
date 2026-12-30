@@ -1,14 +1,15 @@
-# TrainFlow v3.7.1 – Offline Trainingsplan (PWA)
+# TrainFlow v3.8 – Offline Trainingsplan (PWA)
 
 TrainFlow ist eine vollständig offline-fähige Trainingsplan-PWA für Smartphone und Desktop – ohne Login, ohne Server, ohne Profilzwang und ohne externe Abhängigkeiten.
 
-## Bugfix & Änderungen in v3.7.1
-- **Start-Hänger behoben:** Syntaxfehler in `app.js` (ungewollte Zeilenumbrüche in den eigenen Übungen) korrigiert – die App startet wieder sofort.
-- **Sauberes Offline-First ohne automatisches Neu-Laden:** `sw.js` arbeitet wieder rein *Cache-First* ohne erzwungenes Nachladen bei jedem Start und ohne automatischen Reload im Hintergrund (saubere Basis für späteres App-Store-Packaging). Ein Update wird nur noch bei aktivem Antippen im Banner oder manuell unter **Mehr** angestoßen.
-
-## Enthaltene v3.7-Funktionen
-- Live-Übungssuche & Muskelgruppen-Filter inkl. Gerätefilter & `ⓘ`-Anleitung
-- Eigene Übungen anlegen, bearbeiten, im Katalog verwalten und im Backup mitsichern
-- Plan-Namen direkt nach dem Erstellen festlegen (Schnell-Modus, Durchgang & leerer Plan)
-- 3 kompakte Reiter im ausführlichen Plan-Durchgang & schlankerer Plan-Assistent
-- Einheitliche In-App-Dialoge ohne native Browser-Popups
+## Neuerungen in v3.8 (Geführter 4-Schritte-Assistent & Entscheidungshilfen)
+- **Geführter 4-Schritte-Plan-Assistent:** Fragt strukturiert **1. Ziel**, **2. Woche & Alltag**, **3. Split-Aufteilung** und **4. Equipment & Feintuning** ab, bevor ein Plan generiert wird.
+- **Entscheidungshilfe bei Unsicherheit:**
+  - In **Schritt 1 (Ziel)** hilft *„🤔 Unsicher? Hilf mir entscheiden“* mit 4 alltagsnahen Aussagen statt Fitness-Fachbegriffen.
+  - In **Schritt 3 (Split)** empfiehlt die *„🧭 2-Fragen-Entscheidungshilfe“* den besten Split nach Vorliebe und Alltags-Flexibilität (inkl. „Tage fallen manchmal spontan aus“).
+- **Freie Split-Auswahl je Tagesanzahl (12 Splits):**
+  - **2 Tage:** 2× Ganzkörper (A/B) · Oberkörper / Unterkörper
+  - **3 Tage:** 3× Ganzkörper (A/B/C) · OK / UK / Ganzkörper · Push / Pull / Beine (PPL) · Klassischer 3er (Brust / Rücken / Beine)
+  - **4 Tage:** Oberkörper / Unterkörper · Push / Pull (Beine integriert) · PPL + Ganzkörper
+  - **5 Tage:** OK / UK + Fokus-Tag · PPL + OK / UK (5er-Hybrid)
+- **Beibehalten:** Live-Übungssuche, eigene Übungen, Plan-Benennung nach Erstellung, 3-Reiter-Durchgang, sauberes Cache-First ohne automatisches Neu-Laden.

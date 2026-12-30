@@ -256,10 +256,121 @@ function buildSmartSchedule(days, sportDays = [], sportType = '') {
 /**
  * Erstellt einen wissenschaftlich fundierten, nutzerpersonalisierten Trainingsplan.
  */
+/**
+ * Gibt alle verfügbaren Split-Optionen für eine gewählte Anzahl Trainingstage/Woche zurück.
+ */
+export function getSplitOptionsForDays(daysPerWeek = 3) {
+  const dKey = String(Math.max(1, Math.min(5, Number(daysPerWeek) || 3)));
+  const list = SCIENCE_RULES.splitCatalog?.[dKey];
+  if (Array.isArray(list) && list.length) return list;
+  const fallback = SCIENCE_RULES.splitTemplates[dKey];
+  return [{
+    id: `default_${dKey}`,
+    name: fallback.name,
+    shortName: fallback.name,
+    frequencyLabel: '',
+    tagline: '',
+    pros: '',
+    cons: '',
+    missedDayResilience: 'medium',
+    style: 'frequency',
+    reason: `Ausgewählter Split für ${dKey} Trainingstage/Woche.`,
+    days: fallback.days
+  }];
+}
+
+/**
+ * Empfiehlt den passendsten Split für die gewählte Tagesanzahl basierend auf Ziel,
+ * Erfahrung, Alltags-Flexibilität, Zusatzsport und optionaler Entscheidungshilfe.
+ */
+export function recommendSplit({
+  daysPerWeek = 3,
+  goal = 'hypertrophie',
+  level = 'fortgeschritten',
+  consistency = 'steady', // 'steady' | 'flexible'
+  splitPref = 'auto',     // 'auto' | 'frequency' | 'focus' | 'no_legday'
+  sportType = ''
+} = {}) {
+  const dKey = String(Math.max(1, Math.min(5, Number(daysPerWeek) || 3)));
+  const options = getSplitOptionsForDays(dKey);
+  const byId = (id) => options.find((o) => o.id === id) || options[0];
+
+  if (dKey === '1') {
+    return { splitId: 'gk1', reason: 'Bei 1 Tag/Woche trifft ein Ganzkörperplan alle großen Muskelgruppen in einer Einheit.' };
+  }
+  if (dKey === '2') {
+    if (splitPref === 'focus' && consistency === 'steady') {
+      return { splitId: 'ul2', reason: 'Du bevorzugst fokussierte Einheiten pro Körperregion – Oberkörper/Unterkörper trennt beide Hälften klar.' };
+    }
+    return {
+      splitId: 'gk2',
+      reason: consistency === 'flexible'
+        ? '2× Ganzkörper verzeiht ausgefallene Tage perfekt und hält den ganzen Körper im Rhythmus.'
+        : '2× Ganzkörper trifft jeden Muskel 2× pro Woche – das bringt bei 2 Tagen die besten Fortschritte.'
+    };
+  }
+  if (dKey === '3') {
+    if (splitPref === 'focus') {
+      if (sportType) {
+        return { splitId: 'ppl3', reason: 'Push/Pull/Beine gibt dir klare Fokus-Tage und lässt sich beim Beintag sauber um deinen Zusatzsport herumlegen.' };
+      }
+      return { splitId: 'ppl3', reason: 'Push/Pull/Beine trennt Drücken, Ziehen und Beine klar – starker Muskel-Fokus pro Einheit.' };
+    }
+    if (consistency === 'flexible' || level === 'einsteiger' || goal === 'kraft' || goal === 'zeiteffizient') {
+      return {
+        splitId: 'gk3',
+        reason: consistency === 'flexible'
+          ? 'Weil mal ein Tag ausfallen kann, ist 3× Ganzkörper ideal: Selbst mit 2 Einheiten bleibt dein ganzer Körper ausgeglichen trainiert.'
+          : (goal === 'kraft'
+              ? 'Für Maximalkraft bringt 3× Ganzkörper die höchste Frequenz auf den Grundübungen.'
+              : '3× Ganzkörper bietet eine hohe Reiz-Frequenz pro Muskel und schnelles Lernen der Technik.')
+      };
+    }
+    if (splitPref === 'frequency' || goal === 'hypertrophie' || goal === 'athletik') {
+      if (sportType === 'volleyball_ballsport' && splitPref === 'auto') {
+        return { splitId: 'ppl3', reason: 'Neben Ballsport trennt Push/Pull/Beine den Beintag sauber vom Hallentraining, damit die Beine frisch bleiben.' };
+      }
+      return {
+        splitId: 'ul_fb3',
+        reason: 'OK / UK / Ganzkörper trifft jeden Muskel 2× pro Woche – ohne dass sich jeder Tag wie ein kompletter Ganzkörper-Tag anfühlt.'
+      };
+    }
+    return { splitId: byId('ul_fb3').id, reason: byId('ul_fb3').reason };
+  }
+  if (dKey === '4') {
+    if (splitPref === 'no_legday' || consistency === 'flexible') {
+      return {
+        splitId: 'pp4',
+        reason: splitPref === 'no_legday'
+          ? 'Push/Pull mit integrierten Beinen erspart dir harte reine Beintage und trifft dennoch alles 2×/Woche.'
+          : 'Push/Pull (Beine integriert) bleibt auch dann ausgewogen, wenn spontan mal eine Einheit ausfällt.'
+      };
+    }
+    if (splitPref === 'focus') {
+      return { splitId: 'ppl_fb4', reason: 'PPL + Ganzkörper verbindet das klassische Push/Pull/Beine-Gefühl mit 2×-Frequenz auf allen Hauptmuskeln.' };
+    }
+    return { splitId: 'ul4', reason: 'Oberkörper/Unterkörper verteilt hohes Volumen optimal auf 2× pro Muskelgruppe bei guter Erholung.' };
+  }
+  // dKey === '5'
+  if (splitPref === 'frequency' && level === 'erfahren' && consistency === 'steady') {
+    return { splitId: 'ppl_ul5', reason: 'PPL + OK/UK liefert hohes, sauber strukturiertes Volumen mit 2× Frequenz für den ganzen Körper.' };
+  }
+  if (splitPref === 'frequency') {
+    return { splitId: 'ppl_ul5', reason: 'PPL + OK/UK trifft alle großen Muskelgruppen 2×/Woche mit viel Abwechslung.' };
+  }
+  return {
+    splitId: 'ul_focus5',
+    reason: 'OK/UK + Fokus-Tag sichert 2×/Wo. auf den Hauptmuskeln und bleibt selbst dann komplett, wenn Tag 5 in einer stressigen Woche mal ausfällt.'
+  };
+}
+
 export function generateSciencePlan({
   goal = 'hypertrophie',
   daysPerWeek = 3,
+  splitId = null,
   splitStyle = 'auto',
+  consistency = 'steady',
+  splitPref = 'auto',
   timeBudget = '60',
   equipmentProfile = 'studio',
   level = 'fortgeschritten',
@@ -278,21 +389,22 @@ export function generateSciencePlan({
   const budgetCfg = SCIENCE_RULES.timeBudgets[String(timeBudget)] || SCIENCE_RULES.timeBudgets['60'];
   const sportCfg = sportType ? SCIENCE_RULES.sportIntegration[sportType] : null;
   const dKey = String(Math.max(1, Math.min(5, Number(daysPerWeek) || 3)));
-  const template = SCIENCE_RULES.splitTemplates[dKey];
+  const splitOptions = getSplitOptionsForDays(dKey);
 
-  let chosenSplitName = template.name;
-  let daySpecs = template.days;
-  let splitReason = `Ausgewählter Split für ${dKey} Trainingstage/Woche.`;
-
-  if (dKey === '3' && template.strengthAlternative && (splitStyle === 'gk' || (splitStyle === 'auto' && (goal === 'kraft' || level === 'einsteiger')))) {
-    chosenSplitName = template.strengthAlternative.name;
-    daySpecs = template.strengthAlternative.days;
-    splitReason = 'Bei 3 Tagen mit Fokus Kraft/Einstieg ermöglicht Ganzkörper 3×/Wo. eine höhere wöchentliche Frequenz pro Bewegungsmuster (Pelland et al. 2024).';
-  } else if (dKey === '3') {
-    splitReason = 'Push/Pull/Beine trennt Muskelgruppen sauber pro Einheit und erlaubt fokussiertes Volumen pro Tag – besonders praktisch neben Zusatzsport.';
-  } else if (dKey === '4') {
-    splitReason = 'Oberkörper/Unterkörper (2×/Wo. pro Muskelgruppe) verteilt hohes Wochenvolumen mit hoher Satzqualität.';
+  // Resolve chosen splitId (explicit splitId > legacy splitStyle > smart recommendation)
+  let resolvedId = splitId;
+  if (!resolvedId && dKey === '3' && splitStyle && splitStyle !== 'auto') {
+    if (splitStyle === 'gk') resolvedId = 'gk3';
+    else if (splitStyle === 'ppl') resolvedId = 'ppl3';
   }
+  if (!resolvedId) {
+    resolvedId = recommendSplit({ daysPerWeek: dKey, goal, level, consistency, splitPref, sportType }).splitId;
+  }
+
+  const chosenSplit = splitOptions.find((s) => s.id === resolvedId) || splitOptions[0];
+  const chosenSplitName = chosenSplit.name;
+  const daySpecs = chosenSplit.days;
+  const splitReason = chosenSplit.reason || `Ausgewählter Split für ${dKey} Trainingstage/Woche.`;
 
   const levelBase = level === 'einsteiger' ? 3 : (level === 'erfahren' ? 4 : 3.5);
   const focusMuscles = mods.focusProfile.boostMuscles || [];
@@ -414,7 +526,8 @@ export function generateSciencePlan({
     id: makeUid('plan'),
     name: `${chosenSplitName} – ${goalCfg.label.split(' ')[0]}`,
     meta: {
-      generatedBy: 'science-engine-v3',
+      generatedBy: 'science-engine-v3.8',
+      splitId: chosenSplit.id,
       goal,
       level,
       timeBudget,

@@ -1021,6 +1021,648 @@ export const SCIENCE_RULES = {
       ]
     }
   },
+  "splitCatalog": {
+    "1": [
+      {
+        "id": "gk1",
+        "name": "Ganzkörper (1×/Wo.)",
+        "shortName": "Ganzkörper",
+        "frequencyLabel": "1×/Wo. je Muskel",
+        "tagline": "Alle großen Bewegungsmuster kompakt in einer Einheit",
+        "pros": "Deckt den gesamten Körper mit minimalem Zeitaufwand ab",
+        "cons": "Für schnellen Muskelaufbau mittelfristig lieber 2–3 Tage",
+        "missedDayResilience": "high",
+        "style": "frequency",
+        "reason": "Bei 1 Trainingstag pro Woche ist ein Ganzkörperplan alternativlos sinnvoll, damit alle Hauptmuskelgruppen jede Woche mindestens einen Trainingsreiz bekommen.",
+        "days": [
+          {
+            "name": "Ganzkörper",
+            "role": "fullbody",
+            "patterns": [
+              "knee_dominant",
+              "push_horizontal",
+              "pull_horizontal",
+              "hip_hinge",
+              "push_vertical",
+              "pull_vertical",
+              "core_stability"
+            ]
+          }
+        ]
+      }
+    ],
+    "2": [
+      {
+        "id": "gk2",
+        "name": "2× Ganzkörper (A/B)",
+        "shortName": "2× Ganzkörper",
+        "frequencyLabel": "2×/Wo. je Muskel",
+        "tagline": "Zwei abwechslungsreiche Ganzkörper-Einheiten pro Woche",
+        "pros": "Trifft jeden Muskel 2×/Wo. und verzeiht verpasste Tage problemlos",
+        "cons": "Alle großen Muskelgruppen werden an einem Tag belastet",
+        "missedDayResilience": "high",
+        "style": "frequency",
+        "reason": "Bei 2 Trainingstagen pro Woche trifft Ganzkörper A/B jede Muskelgruppe zweimal wöchentlich – ideal für konstanten Fortschritt und maximale Flexibilität.",
+        "days": [
+          {
+            "name": "Ganzkörper A",
+            "role": "fullbody",
+            "patterns": [
+              "knee_dominant",
+              "push_horizontal",
+              "pull_horizontal",
+              "leg_curl",
+              "side_delt",
+              "triceps",
+              "core_stability"
+            ]
+          },
+          {
+            "name": "Ganzkörper B",
+            "role": "fullbody",
+            "patterns": [
+              "hip_hinge",
+              "push_vertical",
+              "pull_vertical",
+              "unilateral_leg",
+              "pull_rear_delt",
+              "biceps",
+              "core_flexion"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "ul2",
+        "name": "Oberkörper / Unterkörper (2×/Wo.)",
+        "shortName": "OK / UK (2×)",
+        "frequencyLabel": "1×/Wo. je Muskel",
+        "tagline": "Ein fokussierter Oberkörper-Tag und ein kompletter Bein-/Core-Tag",
+        "pros": "Klare Trennung und viel Fokus pro Region – angenehm bei Muskelkater",
+        "cons": "Jeder Muskel nur 1×/Wo. direkt; bei Ausfall fehlt eine Körperhälfte",
+        "missedDayResilience": "low",
+        "style": "focus",
+        "reason": "Oberkörper/Unterkörper bei 2 Tagen trennt die Körperhälften sauber – praktisch, wenn du lieber fokussiert eine Region trainierst oder viel Zusatzsport machst.",
+        "days": [
+          {
+            "name": "Oberkörper",
+            "role": "upper",
+            "patterns": [
+              "push_horizontal",
+              "pull_horizontal",
+              "push_vertical",
+              "pull_vertical",
+              "pull_rear_delt",
+              "triceps",
+              "biceps"
+            ]
+          },
+          {
+            "name": "Unterkörper",
+            "role": "lower",
+            "patterns": [
+              "knee_dominant",
+              "hip_hinge",
+              "unilateral_leg",
+              "leg_curl",
+              "calves_straight",
+              "core_stability"
+            ]
+          }
+        ]
+      }
+    ],
+    "3": [
+      {
+        "id": "gk3",
+        "name": "3× Ganzkörper (A/B/C)",
+        "shortName": "3× Ganzkörper",
+        "frequencyLabel": "2–3×/Wo. je Muskel",
+        "tagline": "Drei verschiedene Ganzkörper-Einheiten mit hoher Frequenz",
+        "pros": "Top für Kraft, Einstieg & verzeiht ausgefallene Tage am besten",
+        "cons": "Keine reinen Fokus-Tage für einzelne Muskelgruppen",
+        "missedDayResilience": "high",
+        "style": "frequency",
+        "reason": "3× Ganzkörper bietet die höchste wöchentliche Frequenz pro Bewegungsmuster (Pelland et al. 2026) und bleibt selbst dann ausgewogen, wenn spontan mal ein Tag ausfällt.",
+        "days": [
+          {
+            "name": "Ganzkörper A",
+            "role": "fullbody",
+            "patterns": [
+              "knee_dominant",
+              "push_horizontal",
+              "pull_horizontal",
+              "leg_curl",
+              "side_delt",
+              "core_stability"
+            ]
+          },
+          {
+            "name": "Ganzkörper B",
+            "role": "fullbody",
+            "patterns": [
+              "hip_hinge",
+              "push_vertical",
+              "pull_vertical",
+              "unilateral_leg",
+              "triceps",
+              "biceps"
+            ]
+          },
+          {
+            "name": "Ganzkörper C",
+            "role": "fullbody",
+            "patterns": [
+              "knee_dominant",
+              "push_incline",
+              "pull_horizontal",
+              "pull_rear_delt",
+              "calves_straight",
+              "core_flexion"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "ul_fb3",
+        "name": "OK / UK / Ganzkörper",
+        "shortName": "OK / UK / GK",
+        "frequencyLabel": "2×/Wo. je Muskel",
+        "tagline": "Kombiniert fokussierte Tage mit optimaler 2×-Frequenz",
+        "pros": "Jeder Muskel 2×/Wo., aber nur 1 Ganzkörper-Tag statt 3",
+        "cons": "Reihenfolge der Tage in der Woche sollte sinnvoll liegen (z. B. Mo/Mi/Fr)",
+        "missedDayResilience": "medium",
+        "style": "frequency",
+        "reason": "Oberkörper / Unterkörper / Ganzkörper gilt bei 3 Tagen als Geheimtipp: Du triffst jede Muskelgruppe zweimal pro Woche, hast aber trotzdem zwei fokussierte Einheiten.",
+        "days": [
+          {
+            "name": "Oberkörper",
+            "role": "upper",
+            "patterns": [
+              "push_horizontal",
+              "pull_horizontal",
+              "push_vertical",
+              "pull_vertical",
+              "side_delt",
+              "triceps",
+              "biceps"
+            ]
+          },
+          {
+            "name": "Unterkörper",
+            "role": "lower",
+            "patterns": [
+              "knee_dominant",
+              "hip_hinge",
+              "unilateral_leg",
+              "leg_curl",
+              "calves_straight",
+              "core_stability"
+            ]
+          },
+          {
+            "name": "Ganzkörper",
+            "role": "fullbody",
+            "patterns": [
+              "knee_dominant",
+              "push_incline",
+              "pull_horizontal",
+              "leg_curl",
+              "pull_rear_delt",
+              "core_flexion"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "ppl3",
+        "name": "Push / Pull / Beine (PPL)",
+        "shortName": "Push / Pull / Beine",
+        "frequencyLabel": "1×/Wo. je Muskel",
+        "tagline": "Drücken, Ziehen und Beine sauber auf 3 Tage aufgeteilt",
+        "pros": "Sehr klarer Fokus pro Einheit & ideal zum Planen neben Zusatzsport",
+        "cons": "Jeder Muskel nur 1×/Wo. direkt – ausgefallene Tage nachholen",
+        "missedDayResilience": "low",
+        "style": "focus",
+        "reason": "Push/Pull/Beine trennt Muskelgruppen sauber pro Einheit und erlaubt fokussiertes Volumen – besonders praktisch, wenn Beine gezielt weg von Sporttagen liegen sollen.",
+        "days": [
+          {
+            "name": "Pull",
+            "role": "pull",
+            "patterns": [
+              "pull_horizontal",
+              "pull_vertical",
+              "pull_horizontal",
+              "pull_vertical",
+              "pull_rear_delt",
+              "biceps",
+              "core_flexion"
+            ]
+          },
+          {
+            "name": "Push",
+            "role": "push",
+            "patterns": [
+              "push_horizontal",
+              "push_vertical",
+              "push_incline",
+              "triceps",
+              "push_isolation",
+              "side_delt"
+            ]
+          },
+          {
+            "name": "Beine",
+            "role": "legs",
+            "patterns": [
+              "knee_dominant",
+              "hip_hinge",
+              "unilateral_leg",
+              "leg_curl",
+              "calves_straight",
+              "calves_bent"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "classic3",
+        "name": "Klassischer 3er (Brust / Rücken / Beine)",
+        "shortName": "Brust / Rücken / Beine",
+        "frequencyLabel": "1×/Wo. (+ Arme)",
+        "tagline": "Brust & Arme, Rücken & Schulter sowie Beine & Core",
+        "pros": "Traditionelles Studio-Gefühl mit extra Fokus auf Arme & Schultern",
+        "cons": "Geringere Frequenz pro Muskelgruppe als bei GK oder OK/UK/GK",
+        "missedDayResilience": "low",
+        "style": "focus",
+        "reason": "Der klassische 3er-Split (Brust & Arme / Rücken & Schulter / Beine) kombiniert starke Pump-Einheiten mit frischen Armen und klarer Trennung.",
+        "days": [
+          {
+            "name": "Brust & Arme",
+            "role": "push",
+            "patterns": [
+              "push_horizontal",
+              "push_incline",
+              "push_isolation",
+              "triceps",
+              "biceps",
+              "core_flexion"
+            ]
+          },
+          {
+            "name": "Rücken & Schulter",
+            "role": "pull",
+            "patterns": [
+              "pull_horizontal",
+              "pull_vertical",
+              "push_vertical",
+              "pull_horizontal",
+              "side_delt",
+              "pull_rear_delt"
+            ]
+          },
+          {
+            "name": "Beine & Core",
+            "role": "legs",
+            "patterns": [
+              "knee_dominant",
+              "hip_hinge",
+              "unilateral_leg",
+              "leg_curl",
+              "calves_straight",
+              "core_stability"
+            ]
+          }
+        ]
+      }
+    ],
+    "4": [
+      {
+        "id": "ul4",
+        "name": "Oberkörper / Unterkörper (4×/Wo.)",
+        "shortName": "OK / UK (4×)",
+        "frequencyLabel": "2×/Wo. je Muskel",
+        "tagline": "Der ausgewogene Klassiker mit je 2 OK- und 2 UK-Tagen",
+        "pros": "Perfekte Balance aus 2×-Frequenz, Volumen und Erholung",
+        "cons": "Zwei eigenständige Bein-/Unterkörper-Tage pro Woche",
+        "missedDayResilience": "medium",
+        "style": "frequency",
+        "reason": "Oberkörper/Unterkörper (2×/Wo. pro Muskelgruppe) ist der evidenzbasierte Goldstandard bei 4 Tagen: hohes Wochenvolumen bei dauerhaft frischer Satzqualität.",
+        "days": [
+          {
+            "name": "Oberkörper A",
+            "role": "upper",
+            "patterns": [
+              "push_horizontal",
+              "pull_horizontal",
+              "push_vertical",
+              "pull_vertical",
+              "triceps",
+              "biceps"
+            ]
+          },
+          {
+            "name": "Unterkörper A",
+            "role": "lower",
+            "patterns": [
+              "knee_dominant",
+              "leg_curl",
+              "unilateral_leg",
+              "calves_straight",
+              "core_stability"
+            ]
+          },
+          {
+            "name": "Oberkörper B",
+            "role": "upper",
+            "patterns": [
+              "push_incline",
+              "pull_vertical",
+              "push_isolation",
+              "pull_horizontal",
+              "pull_rear_delt",
+              "side_delt"
+            ]
+          },
+          {
+            "name": "Unterkörper B",
+            "role": "lower",
+            "patterns": [
+              "hip_hinge",
+              "knee_dominant",
+              "leg_extension",
+              "calves_bent",
+              "core_flexion"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "pp4",
+        "name": "Push / Pull (Beine integriert, 4×)",
+        "shortName": "Push / Pull (4×)",
+        "frequencyLabel": "2×/Wo. je Muskel",
+        "tagline": "Quads am Push-Tag, Beinbeuger/Hüfte am Pull-Tag – kein reiner Beintag",
+        "pros": "Jede Einheit fühlt sich ausgewogen an; kein brutaler reiner Beintag",
+        "cons": "Beine werden an jedem Trainingstag leicht mitgefordert",
+        "missedDayResilience": "high",
+        "style": "no_legday",
+        "reason": "Push/Pull mit integrierten Beinen verteilt Oberschenkel-Vorderseite (Push) und Rückseite (Pull) gleichmäßig auf 4 Tage – perfekt, wenn du keinen reinen Beintag magst.",
+        "days": [
+          {
+            "name": "Push A (Quads & Druck)",
+            "role": "fullbody",
+            "patterns": [
+              "knee_dominant",
+              "push_horizontal",
+              "push_vertical",
+              "leg_extension",
+              "triceps",
+              "side_delt"
+            ]
+          },
+          {
+            "name": "Pull A (Hinge & Zug)",
+            "role": "fullbody",
+            "patterns": [
+              "hip_hinge",
+              "pull_horizontal",
+              "pull_vertical",
+              "pull_rear_delt",
+              "biceps",
+              "core_stability"
+            ]
+          },
+          {
+            "name": "Push B (Einbeinig & Druck)",
+            "role": "fullbody",
+            "patterns": [
+              "unilateral_leg",
+              "push_incline",
+              "push_isolation",
+              "calves_straight",
+              "triceps",
+              "side_delt"
+            ]
+          },
+          {
+            "name": "Pull B (Beinbeuger & Zug)",
+            "role": "fullbody",
+            "patterns": [
+              "leg_curl",
+              "pull_vertical",
+              "pull_horizontal",
+              "lower_back",
+              "biceps",
+              "core_flexion"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "ppl_fb4",
+        "name": "Push / Pull / Beine + Ganzkörper",
+        "shortName": "PPL + Ganzkörper",
+        "frequencyLabel": "2×/Wo. je Muskel",
+        "tagline": "Drei klassische PPL-Tage plus ein runder 4. Ganzkörper-Tag",
+        "pros": "Kombiniert das beliebte PPL-Gefühl mit 2×-Frequenz pro Muskel",
+        "cons": "Tag 4 deckt alle Hauptgruppen kompakt ab",
+        "missedDayResilience": "medium",
+        "style": "focus",
+        "reason": "PPL + Ganzkörper liefert dir den klaren Fokus eines Push/Pull/Beine-Splits und hebt über den 4. Tag alle Hauptmuskelgruppen auf 2× pro Woche.",
+        "days": [
+          {
+            "name": "Pull",
+            "role": "pull",
+            "patterns": [
+              "pull_horizontal",
+              "pull_vertical",
+              "pull_horizontal",
+              "pull_rear_delt",
+              "biceps"
+            ]
+          },
+          {
+            "name": "Push",
+            "role": "push",
+            "patterns": [
+              "push_horizontal",
+              "push_vertical",
+              "push_incline",
+              "triceps",
+              "push_isolation",
+              "side_delt"
+            ]
+          },
+          {
+            "name": "Beine",
+            "role": "legs",
+            "patterns": [
+              "knee_dominant",
+              "hip_hinge",
+              "unilateral_leg",
+              "leg_curl",
+              "calves_straight"
+            ]
+          },
+          {
+            "name": "Ganzkörper-Fokus",
+            "role": "fullbody",
+            "patterns": [
+              "knee_dominant",
+              "push_horizontal",
+              "pull_vertical",
+              "leg_curl",
+              "side_delt",
+              "core_stability"
+            ]
+          }
+        ]
+      }
+    ],
+    "5": [
+      {
+        "id": "ul_focus5",
+        "name": "OK / UK + Fokus-Tag (5×/Wo.)",
+        "shortName": "OK / UK + Fokus",
+        "frequencyLabel": "2×/Wo. + Extras",
+        "tagline": "4 solide Basis-Tage plus ein 5. Tag für Schultern, Arme & Prehab",
+        "pros": "Viel Regeneration für große Muskeln & gezielter Schwachstellen-Fokus",
+        "cons": "5. Tag ist bewusst leichter und isolationsbetont",
+        "missedDayResilience": "high",
+        "style": "focus",
+        "reason": "OK/UK + Fokus-Tag sichert 2×/Wo. auf den großen Muskelgruppen und nutzt den 5. Tag gezielt für Schultern, Arme und Prehab – selbst wenn Tag 5 mal ausfällt, bleibt der Plan komplett.",
+        "days": [
+          {
+            "name": "Oberkörper A",
+            "role": "upper",
+            "patterns": [
+              "push_horizontal",
+              "pull_horizontal",
+              "push_vertical",
+              "pull_vertical",
+              "triceps"
+            ]
+          },
+          {
+            "name": "Unterkörper A",
+            "role": "lower",
+            "patterns": [
+              "knee_dominant",
+              "leg_curl",
+              "unilateral_leg",
+              "calves_straight",
+              "core_stability"
+            ]
+          },
+          {
+            "name": "Oberkörper B",
+            "role": "upper",
+            "patterns": [
+              "push_incline",
+              "pull_horizontal",
+              "push_isolation",
+              "pull_vertical",
+              "biceps"
+            ]
+          },
+          {
+            "name": "Unterkörper B",
+            "role": "lower",
+            "patterns": [
+              "hip_hinge",
+              "knee_dominant",
+              "leg_extension",
+              "calves_bent",
+              "core_flexion"
+            ]
+          },
+          {
+            "name": "Schulter, Arme & Prehab",
+            "role": "accessories",
+            "patterns": [
+              "side_delt",
+              "pull_rear_delt",
+              "biceps",
+              "triceps",
+              "prehab_shoulder",
+              "core_stability"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "ppl_ul5",
+        "name": "Push / Pull / Beine + OK / UK",
+        "shortName": "PPL + OK/UK (5×)",
+        "frequencyLabel": "2×/Wo. je Muskel",
+        "tagline": "Der beliebte 5er-Hybrid mit 2× Frequenz für den ganzen Körper",
+        "pros": "Sehr hohes, sauber verteiltes Volumen für erfahrene Trainierende",
+        "cons": "Hoher Gesamtumfang – auf Schlaf und Erholung achten",
+        "missedDayResilience": "medium",
+        "style": "frequency",
+        "reason": "PPL + OK/UK ist der effektivste 5-Tage-Split für ambitionierten Muskelaufbau: Jede Muskelgruppe bekommt 2× pro Woche frisches Volumen mit klarer Struktur.",
+        "days": [
+          {
+            "name": "Push",
+            "role": "push",
+            "patterns": [
+              "push_horizontal",
+              "push_vertical",
+              "push_incline",
+              "triceps",
+              "side_delt"
+            ]
+          },
+          {
+            "name": "Pull",
+            "role": "pull",
+            "patterns": [
+              "pull_horizontal",
+              "pull_vertical",
+              "pull_horizontal",
+              "pull_rear_delt",
+              "biceps"
+            ]
+          },
+          {
+            "name": "Beine",
+            "role": "legs",
+            "patterns": [
+              "knee_dominant",
+              "hip_hinge",
+              "unilateral_leg",
+              "leg_curl",
+              "calves_straight"
+            ]
+          },
+          {
+            "name": "Oberkörper",
+            "role": "upper",
+            "patterns": [
+              "push_incline",
+              "pull_vertical",
+              "push_isolation",
+              "pull_horizontal",
+              "biceps",
+              "triceps"
+            ]
+          },
+          {
+            "name": "Unterkörper",
+            "role": "lower",
+            "patterns": [
+              "hip_hinge",
+              "knee_dominant",
+              "leg_extension",
+              "calves_bent",
+              "core_stability"
+            ]
+          }
+        ]
+      }
+    ]
+  },
   "timeBudgets": {
     "40": {
       "label": "Kurz (~40 Min.)",

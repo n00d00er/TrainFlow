@@ -458,6 +458,51 @@
     }
     .ast-details summary::-webkit-details-marker { display: none; }
     .ast-details-body { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border-soft); }
+    .ast-step-dots {
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px;
+      margin-bottom: 10px;
+    }
+    .ast-step-dot {
+      border: 1px solid var(--border-soft); background: var(--surface-2); color: var(--muted);
+      font-size: 0.72rem; font-weight: 750; padding: 6px 4px; border-radius: 8px;
+      cursor: pointer; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .ast-step-dot.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .ast-step-dot.done { background: var(--accent-soft); border-color: transparent; color: var(--accent-text); }
+    .ast-choice-card {
+      border: 1.5px solid var(--border); border-radius: 12px; padding: 10px 12px;
+      background: var(--surface-2); cursor: pointer; text-align: left; width: 100%;
+      color: var(--text); transition: border-color 0.15s, background 0.15s;
+      display: flex; flex-direction: column; gap: 3px;
+    }
+    .ast-choice-card:hover { border-color: var(--accent); }
+    .ast-choice-card.selected {
+      border-color: var(--accent); background: var(--accent-soft);
+      box-shadow: 0 0 0 1px var(--accent);
+    }
+    .ast-day-pills { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; margin-bottom: 12px; }
+    .ast-day-pill {
+      border: 1.5px solid var(--border); border-radius: 11px; padding: 10px 4px;
+      background: var(--surface-2); color: var(--text); font-weight: 850; font-size: 1rem;
+      cursor: pointer; text-align: center;
+    }
+    .ast-day-pill.selected { border-color: var(--accent); background: var(--accent); color: #fff; }
+    .ast-helper-box {
+      border: 1.5px solid var(--sky); border-radius: 12px; padding: 11px 12px;
+      background: var(--sky-soft); margin-bottom: 11px;
+    }
+    .ast-helper-opt {
+      border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px;
+      background: var(--surface); color: var(--text); text-align: left; width: 100%;
+      font-size: 0.82rem; cursor: pointer; font-weight: 600;
+    }
+    .ast-helper-opt.selected { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); font-weight: 750; }
+    .ast-pill-toggle {
+      border: 1.5px solid var(--border); border-radius: 10px; padding: 8px 8px;
+      background: var(--surface-2); color: var(--text); font-size: 0.8rem; font-weight: 700;
+      cursor: pointer; text-align: center; width: 100%;
+    }
+    .ast-pill-toggle.selected { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
   </style>
 </head>
 <body>

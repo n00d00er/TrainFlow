@@ -1,5 +1,5 @@
 /**
- * TrainFlow PWA v3.7.1 – Hauptanwendung (ES-Modul)
+ * TrainFlow PWA v3.8 – Hauptanwendung (ES-Modul)
  * 100 % offline, optionales lokales Profil-System, evidenzbasierte Personalisierung.
  */
 
@@ -21,6 +21,8 @@ import {
   computeEffectiveSetLoad,
   computeRelativeStrength,
   getSmartRestSec,
+  getSplitOptionsForDays,
+  recommendSplit,
   generateSciencePlan,
   analyzePlanScience,
   buildWarmupRamp,
@@ -159,6 +161,7 @@ let activeDialog = null;
 let exPickerState = null;
 let postCreateDraft = null;
 let guideBackAction = null;
+let assistantWizard = null;
 
 function enrichPlanExercises(plan) {
   if (!plan || !Array.isArray(plan.days)) return plan;
@@ -387,7 +390,7 @@ async function checkForAppUpdate() {
       });
       return;
     }
-    showToast('Du bist bereits auf der neuesten Version (v3.7.1).');
+    showToast('Du bist bereits auf der neuesten Version (v3.8).');
   } catch (e) {
     showToast('Update-Prüfung fehlgeschlagen – kurz später erneut versuchen.');
   }
@@ -2604,7 +2607,7 @@ function renderSettingsTab(u) {
 
     <div class="card">
       <div class="row-between" style="margin-bottom:6px;">
-        <h3 class="card-title">TrainFlow PWA v3.7.1</h3>
+        <h3 class="card-title">TrainFlow PWA v3.8</h3>
         <button class="btn btn-xs" onclick="checkForAppUpdate()">🔄 Nach Updates suchen</button>
       </div>
       <div class="small muted">
@@ -2763,149 +2766,497 @@ function finalizeSpreadsheetImport() {
   showToast('Plan importiert! Prüfe kurz Wochentage & Tipps.');
 }
 
-function openAssistantModal() {
+const AST_GOAL_CARDS = [
+  {
+    id: 'hypertrophie',
+    icon: '💪',
+    title: 'Muskelaufbau',
+    desc: 'Sichtbar Muskeln aufbauen & Körper formen (8–12 Wdh., ~90–120s Pause)',
+    helperText: '„Ich möchte sichtbar Muskeln aufbauen, definierter werden oder allgemein kräftiger aussehen.“',
+    helperExplain: 'Wir setzen auf 8–12 Wiederholungen, kontrolliertes Tempo und ausgewogenes Wochenvolumen.'
+  },
+  {
+    id: 'zeiteffizient',
+    icon: '⚡',
+    title: 'Grundfitness & Gesundheit',
+    desc: 'Fitter, gesünder & belastbarer im Alltag bei kompaktem Zeitaufwand',
+    helperText: '„Ich weiß es noch nicht genau – ich will einfach fitter, gesünder und im Alltag stärker werden.“',
+    helperExplain: 'Kompakte, hocheffektive Einheiten mit Fokus auf die wichtigsten Grundübungen – ideal zum Dranbleiben.'
+  },
+  {
+    id: 'kraft',
+    icon: '🏋️',
+    title: 'Maximalkraft',
+    desc: 'Möglichst hohe Gewichte bei Grundübungen bewegen (3–6 Wdh., längere Pausen)',
+    helperText: '„Mir macht es Spaß, bei Grundübungen gezielt stärker zu werden und neue Gewichtsrekorde zu knacken.“',
+    helperExplain: 'Schwerere Sätze mit 3–6 Wiederholungen, etwas längere Satzpausen (2,5–3,5 Min.) und viel Technikqualität.'
+  },
+  {
+    id: 'athletik',
+    icon: '🏐',
+    title: 'Athletik & Zusatzsport',
+    desc: 'Sprungkraft, Stabilität & Verletzungsschutz neben Ballsport oder Laufen',
+    helperText: '„Ich mache noch einen anderen Sport (z. B. Volleyball, Fußball, Laufen) und will explosiver & stabiler werden.“',
+    helperExplain: 'Mehr einbeinige Kraft, hintere Kette & Schulter-Prehab – ohne dich vor deinen Sporttagen platt zu machen.'
+  }
+];
+
+const AST_EQUIP_CARDS = [
+  { id: 'studio', icon: '🏟️', title: 'Fitnessstudio (Komplett)', desc: 'Freihanteln, Maschinen & Kabelzüge verfügbar' },
+  { id: 'maschinen', icon: '⚙️', title: 'Maschinen & Kabel', desc: 'Geführte Geräte – sicher, schnell umgesteckt & einsteigerfreundlich' },
+  { id: 'hanteln', icon: '🏋️', title: 'Kurzhanteln (Homegym)', desc: 'Bank + Kurzhanteln zu Hause oder im kleinen Gym' },
+  { id: 'home', icon: '🏠', title: 'Nur Körpergewicht', desc: 'Training zu Hause ohne oder mit minimalem Equipment' }
+];
+
+function openAssistantModal(preserveWizard = false) {
   const u = getActiveUser();
   const p = u.profile;
-  const mods = computePersonalProfileModifiers(p);
-  const joints = p.avoidJoints || [];
-  const sDays = p.sportDays || [];
+  if (!preserveWizard || !assistantWizard) {
+    const defaultDays = 3;
+    const initRec = recommendSplit({
+      daysPerWeek: defaultDays,
+      goal: p.goal || 'hypertrophie',
+      level: p.level || 'fortgeschritten',
+      consistency: 'steady',
+      splitPref: 'auto',
+      sportType: p.sportType || ''
+    });
+    assistantWizard = {
+      step: 1,
+      goal: p.goal || 'hypertrophie',
+      goalHelpOpen: false,
+      goalHelperPicked: false,
+      daysPerWeek: defaultDays,
+      timeBudget: '60',
+      level: p.level || 'fortgeschritten',
+      consistency: 'steady',
+      splitId: initRec.splitId,
+      splitManual: false,
+      splitHelpOpen: false,
+      splitPref: 'auto',
+      equipmentProfile: u.plan?.meta?.equipmentProfile || 'studio',
+      focus: p.focus || 'balanced',
+      avoidJoints: Array.isArray(p.avoidJoints) ? [...p.avoidJoints] : [],
+      sportType: p.sportType || '',
+      sportDays: Array.isArray(p.sportDays) ? [...p.sportDays] : [],
+      tuningOpen: Boolean((p.avoidJoints && p.avoidJoints.length) || p.sportType || (p.focus && p.focus !== 'balanced') || p.goal === 'athletik')
+    };
+  }
+  renderAssistantWizardModal();
+}
+
+function syncWizardSplitRecommendation(force = false) {
+  if (!assistantWizard) return;
+  const opts = getSplitOptionsForDays(assistantWizard.daysPerWeek);
+  const rec = recommendSplit({
+    daysPerWeek: assistantWizard.daysPerWeek,
+    goal: assistantWizard.goal,
+    level: assistantWizard.level,
+    consistency: assistantWizard.consistency,
+    splitPref: assistantWizard.splitPref,
+    sportType: assistantWizard.sportType
+  });
+  const stillValid = opts.some((o) => o.id === assistantWizard.splitId);
+  if (force || !assistantWizard.splitManual || !stillValid) {
+    assistantWizard.splitId = rec.splitId;
+    if (!stillValid) assistantWizard.splitManual = false;
+  }
+  return rec;
+}
+
+function astGoStep(stepNum) {
+  if (!assistantWizard) return;
+  assistantWizard.step = Math.max(1, Math.min(4, Number(stepNum) || 1));
+  if (assistantWizard.step === 3) syncWizardSplitRecommendation(false);
+  renderAssistantWizardModal();
+  const modal = document.getElementById('modalContent');
+  if (modal) modal.scrollTop = 0;
+}
+
+function astSelectGoal(goalId, fromHelper = false) {
+  if (!assistantWizard) return;
+  assistantWizard.goal = goalId;
+  assistantWizard.goalHelperPicked = Boolean(fromHelper);
+  syncWizardSplitRecommendation(false);
+  renderAssistantWizardModal();
+}
+
+function astToggleGoalHelper() {
+  if (!assistantWizard) return;
+  assistantWizard.goalHelpOpen = !assistantWizard.goalHelpOpen;
+  renderAssistantWizardModal();
+}
+
+function astSetDays(days) {
+  if (!assistantWizard) return;
+  assistantWizard.daysPerWeek = Number(days) || 3;
+  assistantWizard.splitManual = false;
+  assistantWizard.splitPref = 'auto';
+  syncWizardSplitRecommendation(true);
+  renderAssistantWizardModal();
+}
+
+function astSetField(field, val) {
+  if (!assistantWizard) return;
+  assistantWizard[field] = val;
+  if (['focus', 'sportType'].includes(field)) {
+    assistantWizard.tuningOpen = true;
+  }
+  if (['level', 'consistency', 'sportType'].includes(field)) {
+    syncWizardSplitRecommendation(false);
+  }
+  renderAssistantWizardModal();
+}
+
+function astSelectSplit(splitId) {
+  if (!assistantWizard) return;
+  assistantWizard.splitId = splitId;
+  assistantWizard.splitManual = true;
+  renderAssistantWizardModal();
+}
+
+function astToggleSplitHelper() {
+  if (!assistantWizard) return;
+  assistantWizard.splitHelpOpen = !assistantWizard.splitHelpOpen;
+  renderAssistantWizardModal();
+}
+
+function astSetSplitHelperPref(pref) {
+  if (!assistantWizard) return;
+  assistantWizard.splitPref = pref;
+  assistantWizard.splitManual = false;
+  syncWizardSplitRecommendation(true);
+  renderAssistantWizardModal();
+}
+
+function astSetSplitHelperConsistency(val) {
+  if (!assistantWizard) return;
+  assistantWizard.consistency = val;
+  assistantWizard.splitManual = false;
+  syncWizardSplitRecommendation(true);
+  renderAssistantWizardModal();
+}
+
+function astToggleTuning(isOpen) {
+  if (!assistantWizard) return;
+  assistantWizard.tuningOpen = Boolean(isOpen);
+}
+
+function astToggleJoint(joint) {
+  if (!assistantWizard) return;
+  assistantWizard.tuningOpen = true;
+  const idx = assistantWizard.avoidJoints.indexOf(joint);
+  if (idx >= 0) assistantWizard.avoidJoints.splice(idx, 1);
+  else assistantWizard.avoidJoints.push(joint);
+  renderAssistantWizardModal();
+}
+
+function astToggleSportDay(dayIdx) {
+  if (!assistantWizard) return;
+  assistantWizard.tuningOpen = true;
+  const n = Number(dayIdx);
+  const idx = assistantWizard.sportDays.indexOf(n);
+  if (idx >= 0) assistantWizard.sportDays.splice(idx, 1);
+  else assistantWizard.sportDays.push(n);
+  renderAssistantWizardModal();
+}
+
+function renderAssistantWizardModal() {
+  if (!assistantWizard) return;
+  const u = getActiveUser();
+  const w = assistantWizard;
+  const mods = computePersonalProfileModifiers(u.profile);
+  const stepLabels = ['1. Ziel', '2. Woche', '3. Split', '4. Start'];
+  const pct = Math.round((w.step / 4) * 100);
+  const rec = syncWizardSplitRecommendation(false);
+  const splitOpts = getSplitOptionsForDays(w.daysPerWeek);
+  const chosenSplitObj = splitOpts.find((s) => s.id === w.splitId) || splitOpts[0];
+  const chosenGoalCard = AST_GOAL_CARDS.find((g) => g.id === w.goal) || AST_GOAL_CARDS[0];
+
+  let bodyHtml = '';
+
+  if (w.step === 1) {
+    bodyHtml = `
+      <h3 style="margin:0 0 4px;">Was möchtest du erreichen?</h3>
+      <p class="small muted" style="margin:0 0 10px;">Wähle dein Hauptziel – oder nutze kurz die Entscheidungshilfe, wenn du unsicher bist.</p>
+
+      <button class="btn btn-sm btn-block" style="margin-bottom:10px;border-color:var(--sky);color:var(--sky-text);background:var(--sky-soft);" onclick="astToggleGoalHelper()">
+        ${w.goalHelpOpen ? '▾ Entscheidungshilfe ausblenden' : '🤔 Unsicher? Hilf mir entscheiden'}
+      </button>
+
+      ${w.goalHelpOpen ? `
+        <div class="ast-helper-box">
+          <div style="font-weight:800;font-size:0.82rem;color:var(--sky-text);margin-bottom:6px;">Welche Aussage passt am ehesten zu dir?</div>
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            ${AST_GOAL_CARDS.map((g) => `
+              <button class="ast-helper-opt ${w.goal === g.id ? 'selected' : ''}" onclick="astSelectGoal('${g.id}', true)">
+                ${g.icon} ${esc(g.helperText)}
+              </button>
+            `).join('')}
+          </div>
+          ${w.goalHelperPicked ? `
+            <div class="small" style="margin-top:8px;color:var(--sky-text);">
+              <strong>Passt zu dir: ${esc(chosenGoalCard.title)}</strong> – ${esc(chosenGoalCard.helperExplain)}
+            </div>
+          ` : ''}
+        </div>
+      ` : ''}
+
+      <div style="display:flex;flex-direction:column;gap:7px;">
+        ${AST_GOAL_CARDS.map((g) => `
+          <button class="ast-choice-card ${w.goal === g.id ? 'selected' : ''}" onclick="astSelectGoal('${g.id}', false)">
+            <div class="row-between" style="width:100%;">
+              <span style="font-weight:800;font-size:0.93rem;">${g.icon} ${esc(g.title)}</span>
+              ${w.goal === g.id ? '<span class="badge badge-accent">Gewählt ✓</span>' : ''}
+            </div>
+            <div class="small muted">${esc(g.desc)}</div>
+          </button>
+        `).join('')}
+      </div>
+    `;
+  } else if (w.step === 2) {
+    const dayHints = {
+      1: '1×/Wo. – Kompakter Einstieg oder Minimalprogramm',
+      2: '2×/Wo. – Effektiv neben vollem Alltag oder Zusatzsport',
+      3: '3×/Wo. – Sehr vielseitig (GK, OK/UK/GK, PPL oder Klassiker)',
+      4: '4×/Wo. – Stark für gezielten Muskel- & Kraftaufbau',
+      5: '5×/Wo. – Hohes Volumen für ambitionierte Ziele'
+    };
+    bodyHtml = `
+      <h3 style="margin:0 0 4px;">Wie sieht deine Woche aus?</h3>
+      <p class="small muted" style="margin:0 0 12px;">Danach zeigen wir dir im nächsten Schritt alle passenden Aufteilungen.</p>
+
+      <label class="field-label">Wie viele Krafttage pro Woche?</label>
+      <div class="ast-day-pills">
+        ${[1, 2, 3, 4, 5].map((n) => `
+          <button class="ast-day-pill ${w.daysPerWeek === n ? 'selected' : ''}" onclick="astSetDays(${n})">${n}×</button>
+        `).join('')}
+      </div>
+      <div class="small muted" style="margin:-6px 0 12px;">${esc(dayHints[w.daysPerWeek] || '')}</div>
+
+      <label class="field-label">Zeit pro Trainingseinheit</label>
+      <div class="grid-3" style="margin-bottom:12px;">
+        <button class="ast-pill-toggle ${w.timeBudget === '40' ? 'selected' : ''}" onclick="astSetField('timeBudget', '40')">~40 Min.<br/><span class="small muted" style="font-weight:500;">Kurz</span></button>
+        <button class="ast-pill-toggle ${w.timeBudget === '60' ? 'selected' : ''}" onclick="astSetField('timeBudget', '60')">~60 Min.<br/><span class="small muted" style="font-weight:500;">Standard</span></button>
+        <button class="ast-pill-toggle ${w.timeBudget === '80' ? 'selected' : ''}" onclick="astSetField('timeBudget', '80')">75–90 Min.<br/><span class="small muted" style="font-weight:500;">Ausführlich</span></button>
+      </div>
+
+      <label class="field-label">Deine Erfahrung im Krafttraining</label>
+      <div class="grid-3" style="margin-bottom:12px;">
+        <button class="ast-pill-toggle ${w.level === 'einsteiger' ? 'selected' : ''}" onclick="astSetField('level', 'einsteiger')">Einsteiger<br/><span class="small muted" style="font-weight:500;">&lt; 1 Jahr</span></button>
+        <button class="ast-pill-toggle ${w.level === 'fortgeschritten' ? 'selected' : ''}" onclick="astSetField('level', 'fortgeschritten')">Fortgeschr.<br/><span class="small muted" style="font-weight:500;">1–3 Jahre</span></button>
+        <button class="ast-pill-toggle ${w.level === 'erfahren' ? 'selected' : ''}" onclick="astSetField('level', 'erfahren')">Erfahren<br/><span class="small muted" style="font-weight:500;">3+ Jahre</span></button>
+      </div>
+
+      <label class="field-label">Fallen bei dir manchmal spontan Tage aus?</label>
+      <div class="grid-2">
+        <button class="ast-pill-toggle ${w.consistency === 'steady' ? 'selected' : ''}" onclick="astSetField('consistency', 'steady')">📅 Feste Tage klappen meist</button>
+        <button class="ast-pill-toggle ${w.consistency === 'flexible' ? 'selected' : ''}" onclick="astSetField('consistency', 'flexible')">🔀 Manchmal spontan flexibel</button>
+      </div>
+    `;
+  } else if (w.step === 3) {
+    const recObj = splitOpts.find((o) => o.id === rec.splitId) || splitOpts[0];
+    bodyHtml = `
+      <h3 style="margin:0 0 4px;">Welche Aufteilung passt zu dir?</h3>
+      <p class="small muted" style="margin:0 0 10px;">Für <strong>${w.daysPerWeek} Tag${w.daysPerWeek > 1 ? 'e' : ''}/Woche</strong> hast du freie Wahl – du musst nicht fest auf einen Split.</p>
+
+      ${splitOpts.length > 1 ? `
+        <button class="btn btn-sm btn-block" style="margin-bottom:10px;border-color:var(--sky);color:var(--sky-text);background:var(--sky-soft);" onclick="astToggleSplitHelper()">
+          ${w.splitHelpOpen ? '▾ Split-Entscheidungshilfe ausblenden' : '🧭 Unsicher? 2-Fragen-Entscheidungshilfe'}
+        </button>
+
+        ${w.splitHelpOpen ? `
+          <div class="ast-helper-box">
+            <div style="font-weight:800;font-size:0.8rem;color:var(--sky-text);margin-bottom:5px;">1. Was fühlt sich für dich besser an?</div>
+            <div style="display:flex;flex-direction:column;gap:5px;margin-bottom:9px;">
+              <button class="ast-helper-opt ${w.splitPref === 'frequency' ? 'selected' : ''}" onclick="astSetSplitHelperPref('frequency')">
+                🔁 Jeden Muskel möglichst 2× pro Woche treffen (schnellerer Fortschritt)
+              </button>
+              <button class="ast-helper-opt ${w.splitPref === 'focus' ? 'selected' : ''}" onclick="astSetSplitHelperPref('focus')">
+                🎯 Pro Trainingstag lieber 1–2 Muskelgruppen richtig intensiv fokussieren
+              </button>
+              ${w.daysPerWeek === 4 ? `
+                <button class="ast-helper-opt ${w.splitPref === 'no_legday' ? 'selected' : ''}" onclick="astSetSplitHelperPref('no_legday')">
+                  ⚖️ Beine lieber auf alle Tage verteilen statt 1 extrem harten Beintag
+                </button>
+              ` : ''}
+            </div>
+
+            <div style="font-weight:800;font-size:0.8rem;color:var(--sky-text);margin-bottom:5px;">2. Wie schlimm ist es, wenn ein Tag mal ausfällt?</div>
+            <div class="grid-2" style="margin-bottom:8px;">
+              <button class="ast-helper-opt ${w.consistency === 'flexible' ? 'selected' : ''}" onclick="astSetSplitHelperConsistency('flexible')">🔀 Sollte nichts durcheinanderbringen</button>
+              <button class="ast-helper-opt ${w.consistency === 'steady' ? 'selected' : ''}" onclick="astSetSplitHelperConsistency('steady')">📅 Ich ziehe alle Tage durch</button>
+            </div>
+
+            <div class="small" style="color:var(--sky-text);background:var(--surface);padding:8px 9px;border-radius:8px;border:1px solid var(--border-soft);">
+              <strong>Empfehlung: ${esc(recObj.name)}</strong><br/>
+              ${esc(rec.reason)}
+            </div>
+          </div>
+        ` : `
+          <div class="alert alert-info" style="font-size:0.8rem;margin-bottom:10px;">
+            <strong>Unser Vorschlag: ${esc(recObj.shortName)}</strong> – ${esc(rec.reason)}
+          </div>
+        `}
+      ` : ''}
+
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        ${splitOpts.map((opt) => {
+          const isSel = opt.id === w.splitId;
+          const isRec = opt.id === rec.splitId;
+          const dayNames = opt.days.map((d) => d.name).join(' · ');
+          return `
+            <button class="ast-choice-card ${isSel ? 'selected' : ''}" onclick="astSelectSplit('${opt.id}')">
+              <div class="row-between" style="width:100%;">
+                <span style="font-weight:800;font-size:0.93rem;">${esc(opt.name)}</span>
+                <div class="row" style="gap:4px;">
+                  ${isRec ? '<span class="badge badge-ok">Empfohlen</span>' : ''}
+                  ${isSel ? '<span class="badge badge-accent">✓</span>' : ''}
+                </div>
+              </div>
+              <div class="row" style="gap:5px;margin:2px 0;">
+                <span class="badge">${esc(opt.frequencyLabel)}</span>
+                <span class="small muted">${esc(dayNames)}</span>
+              </div>
+              <div class="small" style="margin-top:2px;"><strong>+</strong> ${esc(opt.pros)}</div>
+              <div class="small muted"><strong>–</strong> ${esc(opt.cons)}</div>
+            </button>
+          `;
+        }).join('')}
+      </div>
+    `;
+  } else {
+    const hasDetails = Boolean(w.avoidJoints.length || w.sportType || (w.focus && w.focus !== 'balanced'));
+    bodyHtml = `
+      <h3 style="margin:0 0 6px;">Wo trainierst du?</h3>
+
+      <div class="row" style="gap:5px;margin-bottom:11px;">
+        <span class="badge badge-accent">${chosenGoalCard.icon} ${esc(chosenGoalCard.title)}</span>
+        <span class="badge">${w.daysPerWeek}×/Wo.</span>
+        <span class="badge badge-sky">${esc(chosenSplitObj.shortName)}</span>
+        <span class="badge">~${w.timeBudget} Min.</span>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:7px;margin-bottom:12px;">
+        ${AST_EQUIP_CARDS.map((eq) => `
+          <button class="ast-choice-card ${w.equipmentProfile === eq.id ? 'selected' : ''}" onclick="astSetField('equipmentProfile', '${eq.id}')">
+            <div class="row-between" style="width:100%;">
+              <span style="font-weight:800;font-size:0.9rem;">${eq.icon} ${esc(eq.title)}</span>
+              ${w.equipmentProfile === eq.id ? '<span class="badge badge-accent">Gewählt ✓</span>' : ''}
+            </div>
+            <div class="small muted">${esc(eq.desc)}</div>
+          </button>
+        `).join('')}
+      </div>
+
+      <details class="ast-details" ${(w.tuningOpen || hasDetails) ? 'open' : ''} ontoggle="astToggleTuning(this.open)">
+        <summary>
+          <span>⚙️ Feintuning, Gelenke & Zusatzsport</span>
+          <span class="badge">${hasDetails ? 'Aktiv' : 'Optional ▾'}</span>
+        </summary>
+        <div class="ast-details-body">
+          <label class="field-label">Schwerpunkt (Fokus)</label>
+          <select onchange="astSetField('focus', this.value)" style="margin-bottom:10px;">
+            ${Object.entries(SCIENCE_RULES.userPersonalization.focusPresets).map(([k, f]) => `<option value="${k}" ${(w.focus || 'balanced') === k ? 'selected' : ''}>${esc(f.label)}</option>`).join('')}
+          </select>
+
+          <label class="field-label">Gelenk-Schonung</label>
+          <div class="row" style="gap:6px;margin-bottom:10px;">
+            <label class="chip-check"><input type="checkbox" ${w.avoidJoints.includes('shoulder') ? 'checked' : ''} onchange="astToggleJoint('shoulder')" /> Schulter</label>
+            <label class="chip-check"><input type="checkbox" ${w.avoidJoints.includes('knee') ? 'checked' : ''} onchange="astToggleJoint('knee')" /> Knie</label>
+            <label class="chip-check"><input type="checkbox" ${w.avoidJoints.includes('lowerBack') ? 'checked' : ''} onchange="astToggleJoint('lowerBack')" /> Unterer Rücken</label>
+          </div>
+
+          <label class="field-label">Zusatzsport</label>
+          <select onchange="astSetField('sportType', this.value)" style="margin-bottom:8px;">
+            <option value="" ${!w.sportType ? 'selected' : ''}>Kein fester Zusatzsport</option>
+            ${Object.entries(SCIENCE_RULES.sportIntegration).map(([k, s]) => `<option value="${k}" ${k === w.sportType ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}
+          </select>
+
+          <label class="field-label">Sporttage</label>
+          <div class="row" style="gap:6px;">
+            ${WEEKDAYS.map((wd) => `
+              <label class="chip-check">
+                <input type="checkbox" ${w.sportDays.includes(wd.idx) ? 'checked' : ''} onchange="astToggleSportDay(${wd.idx})" /> ${wd.short}
+              </label>
+            `).join('')}
+          </div>
+        </div>
+      </details>
+
+      ${u.isCustomProfile ? `
+        <div class="small muted" style="margin-bottom:8px;">
+          👤 Profil aktiv: <strong>${esc(displayProfileName(u))}</strong> (Volumen ×${mods.volumeFactor.toFixed(2).replace('.', ',')} · Pause ×${mods.restFactor.toFixed(2).replace('.', ',')})
+        </div>
+      ` : ''}
+    `;
+  }
 
   openModal(`
-    <h3 style="margin:0 0 10px;">🧬 Plan-Assistent</h3>
-    ${u.isCustomProfile ? `
-      <div class="alert alert-info" style="font-size:0.8rem;">
-        Profil aktiv: <strong>${esc(displayProfileName(u))}</strong> (Volumen ×${mods.volumeFactor.toFixed(2).replace('.', ',')} · Pause ×${mods.restFactor.toFixed(2).replace('.', ',')})
-      </div>
-    ` : ''}
-
-    <div class="grid-2" style="margin-bottom:10px;">
-      <div>
-        <label class="field-label">Hauptziel</label>
-        <select id="astGoal">
-          ${Object.entries(SCIENCE_RULES.goals).map(([k, g]) => `<option value="${k}" ${k === p.goal ? 'selected' : ''}>${esc(g.label)}</option>`).join('')}
-        </select>
-      </div>
-      <div>
-        <label class="field-label">Erfahrung</label>
-        <select id="astLevel">
-          <option value="einsteiger" ${p.level === 'einsteiger' ? 'selected' : ''}>Einsteiger</option>
-          <option value="fortgeschritten" ${p.level === 'fortgeschritten' ? 'selected' : ''}>Fortgeschritten</option>
-          <option value="erfahren" ${p.level === 'erfahren' ? 'selected' : ''}>Erfahren</option>
-        </select>
-      </div>
+    <div class="row-between" style="margin-bottom:6px;">
+      <span class="badge badge-accent">🧬 Plan-Assistent · Schritt ${w.step} von 4</span>
+      <button class="btn btn-xs btn-ghost" onclick="closeModal()">✕</button>
     </div>
 
-    <div class="grid-2" style="margin-bottom:10px;">
-      <div>
-        <label class="field-label">Krafttage / Woche</label>
-        <select id="astDays" onchange="toggleAstSplitRow()">
-          <option value="1">1 Tag (Ganzkörper)</option>
-          <option value="2">2 Tage (Ganzkörper A/B)</option>
-          <option value="3" selected>3 Tage (PPL oder GK)</option>
-          <option value="4">4 Tage (OK / UK)</option>
-          <option value="5">5 Tage (OK / UK + Fokus)</option>
-        </select>
-      </div>
-      <div>
-        <label class="field-label">Zeitbudget pro Einheit</label>
-        <select id="astBudget">
-          <option value="40">Kurz (~40 Min.)</option>
-          <option value="60" selected>Standard (~60 Min.)</option>
-          <option value="80">Ausführlich (~75–90 Min.)</option>
-        </select>
-      </div>
+    <div class="progress-wrap" style="margin-top:0;margin-bottom:8px;">
+      <div class="progress-bar" style="width:${pct}%"></div>
     </div>
 
-    <div id="astSplitRow" style="margin-bottom:10px;">
-      <label class="field-label">Split-Stil bei 3 Tagen</label>
-      <select id="astSplitStyle">
-        <option value="auto" selected>Automatisch nach Ziel & Level</option>
-        <option value="ppl">Push / Pull / Beine</option>
-        <option value="gk">3× Ganzkörper (höhere Frequenz)</option>
-      </select>
+    <div class="ast-step-dots">
+      ${stepLabels.map((lbl, idx) => {
+        const sNum = idx + 1;
+        const cls = sNum === w.step ? 'active' : (sNum < w.step ? 'done' : '');
+        return `<button class="ast-step-dot ${cls}" onclick="astGoStep(${sNum})">${esc(lbl)}</button>`;
+      }).join('')}
     </div>
 
-    <label class="field-label">Equipment</label>
-    <select id="astEquip" style="margin-bottom:12px;">
-      <option value="studio">Studio (Freihantel + Maschinen)</option>
-      <option value="maschinen">Maschinen & Kabel</option>
-      <option value="hanteln">Kurzhanteln (Homegym)</option>
-      <option value="home">Nur Körpergewicht</option>
-    </select>
+    ${bodyHtml}
 
-    <details class="ast-details" ${(joints.length || p.sportType || (p.focus && p.focus !== 'balanced')) ? 'open' : ''}>
-      <summary>
-        <span>⚙️ Feintuning, Gelenke & Zusatzsport</span>
-        <span class="badge">${(joints.length || p.sportType || (p.focus && p.focus !== 'balanced')) ? 'Aktiv' : 'Optional ▾'}</span>
-      </summary>
-      <div class="ast-details-body">
-        <label class="field-label">Schwerpunkt (Fokus)</label>
-        <select id="astFocus" style="margin-bottom:10px;">
-          ${Object.entries(SCIENCE_RULES.userPersonalization.focusPresets).map(([k, f]) => `<option value="${k}" ${(p.focus || 'balanced') === k ? 'selected' : ''}>${esc(f.label)}</option>`).join('')}
-        </select>
-
-        <label class="field-label">Gelenk-Schonung</label>
-        <div class="row" style="gap:6px;margin-bottom:10px;">
-          <label class="chip-check"><input type="checkbox" class="ast-joint-cb" value="shoulder" ${joints.includes('shoulder') ? 'checked' : ''} /> Schulter</label>
-          <label class="chip-check"><input type="checkbox" class="ast-joint-cb" value="knee" ${joints.includes('knee') ? 'checked' : ''} /> Knie</label>
-          <label class="chip-check"><input type="checkbox" class="ast-joint-cb" value="lowerBack" ${joints.includes('lowerBack') ? 'checked' : ''} /> Unterer Rücken</label>
+    <div class="wt-footer" style="flex-direction:${w.step === 4 ? 'column' : 'row'};align-items:${w.step === 4 ? 'stretch' : 'center'};">
+      ${w.step < 4 ? `
+        ${w.step === 1
+          ? `<button class="btn btn-sm" onclick="closeModal()">Abbrechen</button>`
+          : `<button class="btn btn-sm" onclick="astGoStep(${w.step - 1})">← Zurück</button>`}
+        <button class="btn btn-sm btn-primary" onclick="astGoStep(${w.step + 1})">Weiter →</button>
+      ` : `
+        <div class="grid-2" style="width:100%;">
+          <button class="btn" onclick="applyAssistantPlan('fast')">⚡ Schnell erstellen</button>
+          <button class="btn btn-primary" onclick="applyAssistantPlan('detailed')">🧭 Ausführlich durchgehen</button>
         </div>
-
-        <label class="field-label">Zusatzsport</label>
-        <select id="astSportType" style="margin-bottom:8px;">
-          <option value="" ${!p.sportType ? 'selected' : ''}>Kein fester Zusatzsport</option>
-          ${Object.entries(SCIENCE_RULES.sportIntegration).map(([k, s]) => `<option value="${k}" ${k === p.sportType ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}
-        </select>
-
-        <label class="field-label">Sporttage</label>
-        <div class="row" style="gap:6px;">
-          ${WEEKDAYS.map((w) => `
-            <label class="chip-check">
-              <input type="checkbox" class="ast-sport-cb" value="${w.idx}" ${sDays.includes(w.idx) ? 'checked' : ''} /> ${w.short}
-            </label>
-          `).join('')}
+        <div class="row-between" style="width:100%;">
+          <button class="btn btn-xs btn-ghost" onclick="astGoStep(3)">← Zurück zum Split</button>
+          <button class="btn btn-xs btn-ghost" onclick="closeModal()">Abbrechen</button>
         </div>
-      </div>
-    </details>
-
-    <div style="display:flex;flex-direction:column;gap:8px;">
-      <div class="grid-2">
-        <button class="btn" onclick="applyAssistantPlan('fast')">⚡ Schnell erstellen</button>
-        <button class="btn btn-primary" onclick="applyAssistantPlan('detailed')">🧭 Ausführlich durchgehen</button>
-      </div>
-      <button class="btn btn-ghost btn-sm btn-block" onclick="closeModal()">Abbrechen</button>
+      `}
     </div>
   `);
 }
 
-function toggleAstSplitRow() {
-  const days = document.getElementById('astDays')?.value;
-  document.getElementById('astSplitRow')?.classList.toggle('hidden', days !== '3');
-}
-
 function applyAssistantPlan(mode = 'fast') {
+  if (!assistantWizard) return;
   const u = getActiveUser();
-  const goal = document.getElementById('astGoal').value;
-  const level = document.getElementById('astLevel').value;
-  const daysPerWeek = Number(document.getElementById('astDays').value);
-  const timeBudget = document.getElementById('astBudget').value;
-  const splitStyle = document.getElementById('astSplitStyle')?.value || 'auto';
-  const equipmentProfile = document.getElementById('astEquip').value;
-  const focus = document.getElementById('astFocus').value;
-  const avoidJoints = Array.from(document.querySelectorAll('.ast-joint-cb:checked')).map((c) => c.value);
-  const sportType = document.getElementById('astSportType').value;
-  const sportDays = Array.from(document.querySelectorAll('.ast-sport-cb:checked')).map((c) => Number(c.value));
+  const w = assistantWizard;
 
-  u.profile.goal = goal;
-  u.profile.level = level;
-  u.profile.focus = focus;
-  u.profile.avoidJoints = avoidJoints;
-  u.profile.sportType = sportType;
-  u.profile.sportDays = sportDays;
+  u.profile.goal = w.goal;
+  u.profile.level = w.level;
+  u.profile.focus = w.focus;
+  u.profile.avoidJoints = [...w.avoidJoints];
+  u.profile.sportType = w.sportType;
+  u.profile.sportDays = [...w.sportDays];
 
   const options = {
-    goal, level, daysPerWeek, splitStyle, timeBudget,
-    equipmentProfile, focus, avoidJoints, sportType, sportDays
+    goal: w.goal,
+    level: w.level,
+    daysPerWeek: w.daysPerWeek,
+    splitId: w.splitId,
+    consistency: w.consistency,
+    splitPref: w.splitPref,
+    timeBudget: w.timeBudget,
+    equipmentProfile: w.equipmentProfile,
+    focus: w.focus,
+    avoidJoints: [...w.avoidJoints],
+    sportType: w.sportType,
+    sportDays: [...w.sportDays]
   };
   const result = generateSciencePlan(options, u.profile);
 
@@ -3191,7 +3542,7 @@ function renderPlanWalkthroughModal() {
       <div class="wt-footer">
         ${planWalkthrough.isExistingPlan
           ? `<button class="btn btn-sm" onclick="closeModal()">Abbrechen</button>`
-          : `<button class="btn btn-sm" onclick="openAssistantModal()">← Zurück</button>`}
+          : `<button class="btn btn-sm" onclick="openAssistantModal(true)">← Zurück</button>`}
         <div class="row" style="gap:6px;">
           <button class="btn btn-sm" onclick="wtFinishAndSave()">Direkt speichern</button>
           <button class="btn btn-sm btn-primary" onclick="wtGoToStep(0)">▶ Tag 1 starten</button>
@@ -4404,7 +4755,9 @@ Object.assign(window, {
   openExerciseCatalogModal, openExercisePickerModal, updateExPickerSearch, setExPickerGroup, setExPickerEquip,
   openGuideFromPicker, returnFromGuide, selectExerciseFromPicker, openCustomFromPicker,
   openCustomExerciseModal, saveCustomExerciseModal, deleteCustomExercise,
-  openAssistantModal, toggleAstSplitRow, applyAssistantPlan, confirmPostCreatePlan, switchPostCreateToWalkthrough,
+  openAssistantModal, astGoStep, astSelectGoal, astToggleGoalHelper, astSetDays, astSetField,
+  astSelectSplit, astToggleSplitHelper, astSetSplitHelperPref, astSetSplitHelperConsistency,
+  astToggleTuning, astToggleJoint, astToggleSportDay, applyAssistantPlan, confirmPostCreatePlan, switchPostCreateToWalkthrough,
   openExistingPlanWalkthrough, wtGoToStep, wtSetTab, wtSetPlanName, wtJumpToDay, wtToggleAltPreview, wtSwapCurrentExercise, wtRestoreOriginalExercise, wtAdjustCurrentField, wtRemoveCurrentExercise, wtFinishAndSave,
   startBlankPlan, confirmBlankPlan,
   updatePendingImportName, togglePendingSheet, autoFixSwappedCols,
