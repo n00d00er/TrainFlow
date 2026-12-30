@@ -1,15 +1,14 @@
-# TrainFlow v3.7 – Offline Trainingsplan (PWA)
+# TrainFlow v3.7.1 – Offline Trainingsplan (PWA)
 
 TrainFlow ist eine vollständig offline-fähige Trainingsplan-PWA für Smartphone und Desktop – ohne Login, ohne Server, ohne Profilzwang und ohne externe Abhängigkeiten.
 
-## Neuerungen in v3.7 (Usability-Upgrade)
-- **Live-Übungssuche & Muskelgruppen-Filter:** Ersetzt die langen 84er-Dropdowns im Plan-Editor und Live-Training durch eine schnelle Live-Suche mit Muskelgruppen-Chips, Gerätefilter und direkter `ⓘ`-Bildvorschau.
-- **Eigene Übungen anlegen & verwalten:** Erstelle beliebige eigene Übungen (Name, Muskelgruppe, Gerät, Gewichtsart, Standard-Wdh., Setup/Notiz & Fehlerhinweise). Sie erscheinen sofort in Suche, Katalog, Plan, Live-Training und JSON-Backups – inklusive automatischer Muskelkarte und Volumen-Zählung.
-- **Übungskatalog:** Direkt über **📚 Übungen** im Plan-Tab oder im Tab **Mehr** erreichbar.
-- **Plan nach dem Erstellen benennen:** Sowohl nach **⚡ Schnell erstellen**, am Ende von **🧭 Ausführlich durchgehen** als auch bei **✏️ Eigenen Plan anlegen** kannst du deinem Plan direkt einen eigenen Namen geben.
-- **Kompakterer Plan-Durchgang & schlankerer Assistent:** 3 kompakte Reiter unter dem Bild (**Warum & Muskeln** | **Ausführung** | **Alternativen**) sparen Scrollen am Handy; optionale Feintuning-Optionen im Assistenten sind sauber eingeklappt.
-- **Keine Browser-Popups mehr:** Alle `prompt()`- und `confirm()`-Dialoge wurden durch saubere App-Modals ersetzt.
+## Bugfix & Änderungen in v3.7.1
+- **Start-Hänger behoben:** Syntaxfehler in `app.js` (ungewollte Zeilenumbrüche in den eigenen Übungen) korrigiert – die App startet wieder sofort.
+- **Sauberes Offline-First ohne automatisches Neu-Laden:** `sw.js` arbeitet wieder rein *Cache-First* ohne erzwungenes Nachladen bei jedem Start und ohne automatischen Reload im Hintergrund (saubere Basis für späteres App-Store-Packaging). Ein Update wird nur noch bei aktivem Antippen im Banner oder manuell unter **Mehr** angestoßen.
 
-## Auf GitHub Pages aktualisieren / bereitstellen
-1. `trainflow-pwa-v3.7.zip` vollständig entpacken.
-2. Alle Dateien samt den Ordnern `core` und `data` in deinen lokalen VS-Code-Projektordner kopieren (bestehende Dateien ersetzen) und über **Source Control → Commit → Sync Changes** auf `main` pushen.
+## Enthaltene v3.7-Funktionen
+- Live-Übungssuche & Muskelgruppen-Filter inkl. Gerätefilter & `ⓘ`-Anleitung
+- Eigene Übungen anlegen, bearbeiten, im Katalog verwalten und im Backup mitsichern
+- Plan-Namen direkt nach dem Erstellen festlegen (Schnell-Modus, Durchgang & leerer Plan)
+- 3 kompakte Reiter im ausführlichen Plan-Durchgang & schlankerer Plan-Assistent
+- Einheitliche In-App-Dialoge ohne native Browser-Popups

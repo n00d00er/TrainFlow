@@ -1,5 +1,5 @@
 /**
- * TrainFlow PWA v3.7 – Hauptanwendung (ES-Modul)
+ * TrainFlow PWA v3.7.1 – Hauptanwendung (ES-Modul)
  * 100 % offline, optionales lokales Profil-System, evidenzbasierte Personalisierung.
  */
 
@@ -151,6 +151,7 @@ let pendingImport = null;
 let deferredInstallPrompt = null;
 let waitingSw = null;
 let swRegistration = null;
+let manualReloadRequested = false;
 let sharedPlanCandidate = null;
 let pendingFinishDiffs = [];
 let planWalkthrough = null;
@@ -319,7 +320,7 @@ async function triggerInstall() {
 
 function registerServiceWorker() {
   if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
-  navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' }).then((reg) => {
+  navigator.serviceWorker.register('./sw.js', { scope: './' }).then((reg) => {
     swRegistration = reg;
     if (reg.waiting) {
       waitingSw = reg.waiting;
@@ -335,24 +336,18 @@ function registerServiceWorker() {
         }
       });
     });
-
-    // Beim Zurückkehren in die App automatisch auf neue Version prüfen
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && navigator.onLine) {
-        reg.update().catch(() => {});
-      }
-    });
   }).catch(() => {});
 
   let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (refreshing) return;
+    if (!manualReloadRequested || refreshing) return;
     refreshing = true;
     window.location.reload();
   });
 }
 
 function applySwUpdate() {
+  manualReloadRequested = true;
   if (waitingSw) waitingSw.postMessage({ type: 'SKIP_WAITING' });
   else window.location.reload();
 }
@@ -375,12 +370,14 @@ async function checkForAppUpdate() {
     }
     await reg.update();
     if (reg.waiting) {
+      manualReloadRequested = true;
       waitingSw = reg.waiting;
       document.getElementById('updateBanner')?.classList.add('visible');
       waitingSw.postMessage({ type: 'SKIP_WAITING' });
       return;
     }
     if (reg.installing) {
+      manualReloadRequested = true;
       showToast('Update wird geladen – App startet gleich neu …');
       reg.installing.addEventListener('statechange', () => {
         if (reg.waiting) {
@@ -390,7 +387,7 @@ async function checkForAppUpdate() {
       });
       return;
     }
-    showToast('Du bist bereits auf der neuesten Version (v3.7).');
+    showToast('Du bist bereits auf der neuesten Version (v3.7.1).');
   } catch (e) {
     showToast('Update-Prüfung fehlgeschlagen – kurz später erneut versuchen.');
   }
@@ -2607,7 +2604,7 @@ function renderSettingsTab(u) {
 
     <div class="card">
       <div class="row-between" style="margin-bottom:6px;">
-        <h3 class="card-title">TrainFlow PWA v3.7</h3>
+        <h3 class="card-title">TrainFlow PWA v3.7.1</h3>
         <button class="btn btn-xs" onclick="checkForAppUpdate()">🔄 Nach Updates suchen</button>
       </div>
       <div class="small muted">
@@ -3910,8 +3907,7 @@ function openCustomExerciseModal(customId = null, returnContext = { mode: 'catal
     <textarea id="ceSetup" rows="2" placeholder="z. B. Sitzhöhe 4, Schulterblätter stabil, langsam absenken …" style="margin-bottom:9px;">${esc(item.customSetup || item.cue || '')}</textarea>
 
     <label class="field-label">Typische Fehler / Notiz (optional, je Zeile 1 Punkt)</label>
-    <textarea id="ceMistakes" rows="2" placeholder="z. B. Kein Schwung aus dem Rücken" style="margin-bottom:12px;">${esc((item.customMistakes || []).join('
-'))}</textarea>
+    <textarea id="ceMistakes" rows="2" placeholder="z. B. Kein Schwung aus dem Rücken" style="margin-bottom:12px;">${esc((item.customMistakes || []).join('\n'))}</textarea>
 
     <div class="row-between">
       ${existing ? `<button class="btn btn-danger btn-sm" onclick="deleteCustomExercise('${existing.id}')">Löschen</button>` : '<span></span>'}
@@ -3932,9 +3928,7 @@ function saveCustomExerciseModal(customId, ctxEncoded) {
 
   const setup = (document.getElementById('ceSetup')?.value || '').trim();
   const mistakesRaw = (document.getElementById('ceMistakes')?.value || '').trim();
-  const mistakes = mistakesRaw ? mistakesRaw.split(/
-?
-/).map((s) => s.trim()).filter(Boolean) : [];
+  const mistakes = mistakesRaw ? mistakesRaw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : [];
 
   const rec = buildCustomExerciseRecord({
     id: customId || undefined,
