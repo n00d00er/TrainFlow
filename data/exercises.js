@@ -3655,9 +3655,77 @@ export const EXERCISES = [
 ];
 
 const EXERCISE_BY_ID = new Map(EXERCISES.map((ex) => [ex.id, ex]));
+let CUSTOM_EXERCISES = [];
+let CUSTOM_BY_ID = new Map();
+
+const UI_GROUP_DEFAULTS = {
+  'Brust': { pattern: 'push_horizontal', primary: ['brust'], secondary: ['vordere_schulter', 'trizeps'], category: 'compound' },
+  'Rücken / Lat': { pattern: 'pull_horizontal', primary: ['lat', 'oberer_ruecken'], secondary: ['bizeps', 'hintere_schulter'], category: 'compound' },
+  'Vordere / Seitl. Schulter': { pattern: 'push_vertical', primary: ['vordere_schulter', 'seitliche_schulter'], secondary: ['trizeps'], category: 'compound' },
+  'Hintere Schulter': { pattern: 'pull_rear_delt', primary: ['hintere_schulter'], secondary: ['oberer_ruecken'], category: 'isolation' },
+  'Bizeps': { pattern: 'biceps', primary: ['bizeps'], secondary: [], category: 'isolation' },
+  'Trizeps': { pattern: 'triceps', primary: ['trizeps'], secondary: [], category: 'isolation' },
+  'Oberschenkel / Glutes': { pattern: 'knee_dominant', primary: ['quadrizeps', 'glutes'], secondary: ['beinbeuger'], category: 'compound' },
+  'Beinbeuger': { pattern: 'leg_curl', primary: ['beinbeuger'], secondary: ['glutes'], category: 'isolation' },
+  'Waden': { pattern: 'calves_straight', primary: ['waden'], secondary: [], category: 'isolation' },
+  'Unterer Rücken': { pattern: 'lower_back', primary: ['unterer_ruecken'], secondary: ['glutes'], category: 'isolation' },
+  'Bauch': { pattern: 'core_flexion', primary: ['bauch'], secondary: [], category: 'core' },
+  'Ganzkörper / Sonstiges': { pattern: 'core_stability', primary: ['bauch'], secondary: [], category: 'compound' }
+};
+
+function equipToTags(equipment) {
+  if (equipment === 'Körpergewicht') return ['studio', 'hanteln', 'home'];
+  if (equipment === 'Freihantel') return ['studio', 'hanteln'];
+  if (equipment === 'Maschine' || equipment === 'Kabel') return ['studio', 'maschinen'];
+  return ['studio', 'maschinen', 'hanteln', 'home'];
+}
+
+export function buildCustomExerciseRecord(input = {}) {
+  const uiGroup = input.uiGroup || 'Brust';
+  const def = UI_GROUP_DEFAULTS[uiGroup] || UI_GROUP_DEFAULTS['Brust'];
+  const reps = Math.max(1, Math.min(120, Number(input.defaultReps) || 10));
+  const equipment = input.equipment || 'Maschine';
+  return {
+    id: input.id || ('custom_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-3)),
+    isCustom: true,
+    name: String(input.name || '').trim(),
+    aliases: [],
+    pattern: input.pattern || def.pattern,
+    primary: Array.isArray(input.primary) && input.primary.length ? input.primary : def.primary,
+    secondary: Array.isArray(input.secondary) ? input.secondary : def.secondary,
+    uiGroup,
+    equipment,
+    equipmentTags: equipToTags(equipment),
+    defaultWeightType: input.defaultWeightType || 'total',
+    category: input.category || def.category,
+    fatigue: def.category === 'compound' ? 2 : 1,
+    skill: 1,
+    lengthenedBias: false,
+    jointFriendly: { shoulder: true, knee: true, lowerBack: true },
+    athleticValue: 2,
+    defaultRepRange: [Math.max(1, reps - 2), reps + 2],
+    defaultReps: reps,
+    alternatives: [],
+    cue: String(input.cue || '').trim(),
+    customSetup: String(input.customSetup || '').trim(),
+    customSteps: Array.isArray(input.customSteps) ? input.customSteps.filter(Boolean) : [],
+    customMistakes: Array.isArray(input.customMistakes) ? input.customMistakes.filter(Boolean) : [],
+    maxedOutTip: ''
+  };
+}
+
+export function setCustomExercises(list = []) {
+  const clean = Array.isArray(list) ? list.filter((e) => e && e.name).map((e) => buildCustomExerciseRecord(e)) : [];
+  CUSTOM_EXERCISES = clean;
+  CUSTOM_BY_ID = new Map(clean.map((ex) => [ex.id, ex]));
+}
+
+export function getAllExercises() {
+  return [...CUSTOM_EXERCISES, ...EXERCISES];
+}
 
 export function findExerciseById(id) {
-  return EXERCISE_BY_ID.get(id) || null;
+  return CUSTOM_BY_ID.get(id) || EXERCISE_BY_ID.get(id) || null;
 }
 
 export function normalizeExerciseName(str) {
@@ -3668,8 +3736,8 @@ export function normalizeExerciseName(str) {
 }
 
 /**
- * Findet die am besten passende Übung aus der Datenbank anhand eines frei eingegebenen
- * oder aus Excel importierten Namens (exakter Match oder Alias-Ähnlichkeit).
+ * Findet die am besten passende Übung aus der Datenbank (inkl. eigener Übungen)
+ * anhand eines frei eingegebenen oder aus Excel importierten Namens.
  */
 export function matchExerciseByName(rawName, minScore = 0.45) {
   const norm = normalizeExerciseName(rawName);
@@ -3677,7 +3745,7 @@ export function matchExerciseByName(rawName, minScore = 0.45) {
   let best = null;
   let bestScore = 0;
 
-  for (const ex of EXERCISES) {
+  for (const ex of getAllExercises()) {
     const candidates = [ex.name, ...(ex.aliases || [])];
     for (const cand of candidates) {
       const cn = normalizeExerciseName(cand);
@@ -3699,7 +3767,7 @@ export function matchExerciseByName(rawName, minScore = 0.45) {
  * Filtert Übungen nach Bewegungsmuster, Equipment-Profil und Gelenkschonung.
  */
 export function filterExercises({ pattern = null, equipmentProfile = 'studio', avoidJoints = [], requireStretched = false } = {}) {
-  return EXERCISES.filter((ex) => {
+  return getAllExercises().filter((ex) => {
     if (pattern && ex.pattern !== pattern) return false;
     if (equipmentProfile && !ex.equipmentTags.includes(equipmentProfile)) return false;
     if (requireStretched && !ex.lengthenedBias) return false;

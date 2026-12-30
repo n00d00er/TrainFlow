@@ -1504,6 +1504,34 @@ export function getExerciseGuide(itemOrId) {
     customNote = itemOrId.note || '';
   }
 
+  if (dbEx && dbEx.isCustom) {
+    const fb = FALLBACK_BY_UI_GROUP[dbEx.uiGroup] || FALLBACK_BY_UI_GROUP['Brust'];
+    const tax = SCIENCE_RULES.muscleTaxonomy || {};
+    const patLabel = SCIENCE_RULES.movementPatterns?.[dbEx.pattern]?.label || dbEx.uiGroup;
+    return {
+      isDbMatch: true,
+      isCustom: true,
+      dbId: dbEx.id,
+      name: dbEx.name,
+      equipment: dbEx.equipment || '',
+      patternLabel: patLabel,
+      skillLabel: 'Eigene Übung',
+      lengthenedBias: false,
+      primary: dbEx.primary || fb.primary,
+      secondary: dbEx.secondary || fb.secondary,
+      primaryLabels: (dbEx.primary || fb.primary).map((m) => tax[m]?.label || m),
+      secondaryLabels: (dbEx.secondary || fb.secondary).map((m) => tax[m]?.label || m),
+      cue: dbEx.cue || customNote,
+      setup: dbEx.customSetup || dbEx.cue || fb.setup,
+      steps: (dbEx.customSteps && dbEx.customSteps.length) ? dbEx.customSteps : fb.steps,
+      mistakes: (dbEx.customMistakes && dbEx.customMistakes.length) ? dbEx.customMistakes : fb.mistakes,
+      alternatives: [],
+      illustrationSvg: renderExerciseIllustrationSvg(fb.scene),
+      muscleMapSvg: renderMuscleMapSvg(dbEx.primary || fb.primary, dbEx.secondary || fb.secondary),
+      customNote
+    };
+  }
+
   if (dbEx && EXERCISE_GUIDES[dbEx.id]) {
     const g = EXERCISE_GUIDES[dbEx.id];
     const tax = SCIENCE_RULES.muscleTaxonomy || {};

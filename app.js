@@ -1,5 +1,5 @@
 /**
- * TrainFlow PWA v3.6 – Hauptanwendung (ES-Modul)
+ * TrainFlow PWA v3.7 – Hauptanwendung (ES-Modul)
  * 100 % offline, optionales lokales Profil-System, evidenzbasierte Personalisierung.
  */
 
@@ -9,6 +9,9 @@ import {
 } from './data/science-rules.js';
 import {
   EXERCISES,
+  getAllExercises,
+  setCustomExercises,
+  buildCustomExerciseRecord,
   findExerciseById,
   matchExerciseByName,
   getAlternatives
@@ -107,6 +110,7 @@ function createUserRecord(profileOverrides = {}, isCustomProfile = false) {
     profile: defaultUserProfile(profileOverrides),
     plan: null,
     logs: [],
+    customExercises: [],
     activeSession: null,
     settings: defaultSettings()
   };
@@ -146,9 +150,14 @@ let restRemaining = 0;
 let pendingImport = null;
 let deferredInstallPrompt = null;
 let waitingSw = null;
+let swRegistration = null;
 let sharedPlanCandidate = null;
 let pendingFinishDiffs = [];
 let planWalkthrough = null;
+let activeDialog = null;
+let exPickerState = null;
+let postCreateDraft = null;
+let guideBackAction = null;
 
 function enrichPlanExercises(plan) {
   if (!plan || !Array.isArray(plan.days)) return plan;
@@ -195,6 +204,7 @@ function migrateRootState(data) {
         profile: prof,
         plan: enrichPlanExercises(rec.plan || null),
         logs: Array.isArray(rec.logs) ? rec.logs : [],
+        customExercises: Array.isArray(rec.customExercises) ? rec.customExercises : [],
         activeSession: rec.activeSession || null,
         settings: { ...defaultSettings(), ...(rec.settings || {}) }
       };
@@ -242,7 +252,14 @@ function getActiveUser() {
       rootState.activeProfileId = guest.id;
     }
   }
-  return rootState.profiles[rootState.activeProfileId];
+  const active = rootState.profiles[rootState.activeProfileId];
+  if (!Array.isArray(active.customExercises)) active.customExercises = [];
+  return active;
+}
+
+function syncActiveCustomExercises() {
+  const u = getActiveUser();
+  setCustomExercises(u?.customExercises || []);
 }
 
 function displayProfileName(u) {
@@ -302,7 +319,8 @@ async function triggerInstall() {
 
 function registerServiceWorker() {
   if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
-  navigator.serviceWorker.register('./sw.js', { scope: './' }).then((reg) => {
+  navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' }).then((reg) => {
+    swRegistration = reg;
     if (reg.waiting) {
       waitingSw = reg.waiting;
       document.getElementById('updateBanner')?.classList.add('visible');
@@ -317,6 +335,13 @@ function registerServiceWorker() {
         }
       });
     });
+
+    // Beim Zurückkehren in die App automatisch auf neue Version prüfen
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        reg.update().catch(() => {});
+      }
+    });
   }).catch(() => {});
 
   let refreshing = false;
@@ -330,6 +355,45 @@ function registerServiceWorker() {
 function applySwUpdate() {
   if (waitingSw) waitingSw.postMessage({ type: 'SKIP_WAITING' });
   else window.location.reload();
+}
+
+async function checkForAppUpdate() {
+  if (!navigator.onLine) {
+    showToast('Offline – für Updates kurz online gehen.');
+    return;
+  }
+  if (!('serviceWorker' in navigator) || location.protocol === 'file:') {
+    window.location.reload();
+    return;
+  }
+  showToast('Suche nach Updates …');
+  try {
+    const reg = swRegistration || await navigator.serviceWorker.getRegistration();
+    if (!reg) {
+      window.location.reload();
+      return;
+    }
+    await reg.update();
+    if (reg.waiting) {
+      waitingSw = reg.waiting;
+      document.getElementById('updateBanner')?.classList.add('visible');
+      waitingSw.postMessage({ type: 'SKIP_WAITING' });
+      return;
+    }
+    if (reg.installing) {
+      showToast('Update wird geladen – App startet gleich neu …');
+      reg.installing.addEventListener('statechange', () => {
+        if (reg.waiting) {
+          waitingSw = reg.waiting;
+          waitingSw.postMessage({ type: 'SKIP_WAITING' });
+        }
+      });
+      return;
+    }
+    showToast('Du bist bereits auf der neuesten Version (v3.7).');
+  } catch (e) {
+    showToast('Update-Prüfung fehlgeschlagen – kurz später erneut versuchen.');
+  }
 }
 
 /* ============================================================================
@@ -352,6 +416,53 @@ function openModal(html) {
 
 function closeModal() {
   document.getElementById('modalBackdrop').classList.remove('open');
+  activeDialog = null;
+  guideBackAction = null;
+}
+
+function openInputDialog({ title, label = '', value = '', placeholder = '', confirmText = 'Speichern', onConfirm }) {
+  activeDialog = { type: 'input', onConfirm };
+  openModal(`
+    <h3 style="margin:0 0 10px;">${esc(title)}</h3>
+    ${label ? `<label class="field-label">${esc(label)}</label>` : ''}
+    <input id="dialogTextInput" value="${esc(value)}" placeholder="${esc(placeholder)}" onkeydown="if(event.key==='Enter'){event.preventDefault();submitActiveDialog();}" style="margin-bottom:14px;" />
+    <div class="row" style="justify-content:flex-end;">
+      <button class="btn" onclick="closeModal()">Abbrechen</button>
+      <button class="btn btn-primary" onclick="submitActiveDialog()">${esc(confirmText)}</button>
+    </div>
+  `);
+  setTimeout(() => {
+    const inp = document.getElementById('dialogTextInput');
+    if (inp) { inp.focus(); inp.select(); }
+  }, 30);
+}
+
+function openConfirmDialog({ title, message, confirmText = 'Bestätigen', danger = false, onConfirm }) {
+  activeDialog = { type: 'confirm', onConfirm };
+  openModal(`
+    <h3 style="margin:0 0 6px;">${esc(title)}</h3>
+    <p class="small muted" style="margin:0 0 14px;">${esc(message)}</p>
+    <div class="row" style="justify-content:flex-end;">
+      <button class="btn" onclick="closeModal()">Abbrechen</button>
+      <button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" onclick="submitActiveDialog()">${esc(confirmText)}</button>
+    </div>
+  `);
+}
+
+function submitActiveDialog() {
+  if (!activeDialog) return;
+  const dlg = activeDialog;
+  if (dlg.type === 'input') {
+    const val = (document.getElementById('dialogTextInput')?.value || '').trim();
+    if (!val) { showToast('Bitte einen Namen eingeben.'); return; }
+    activeDialog = null;
+    closeModal();
+    dlg.onConfirm?.(val);
+  } else {
+    activeDialog = null;
+    closeModal();
+    dlg.onConfirm?.();
+  }
 }
 
 function esc(str) {
@@ -707,6 +818,7 @@ function saveProfileModal(profileId) {
     const rec = createUserRecord(vals, true);
     rootState.profiles[rec.id] = rec;
     rootState.activeProfileId = rec.id;
+    syncActiveCustomExercises();
     stopRestTimer();
     saveState();
     closeModal();
@@ -734,6 +846,7 @@ function clearProfileToNeutral(profileId) {
 function switchUserProfile(profileId) {
   if (!rootState.profiles[profileId]) return;
   rootState.activeProfileId = profileId;
+  syncActiveCustomExercises();
   selectedStatsEx = '';
   stopRestTimer();
   saveState();
@@ -748,15 +861,22 @@ function deleteUserProfile(profileId) {
     return;
   }
   const name = displayProfileName(rootState.profiles[profileId]);
-  if (!confirm(`Profil „${name}“ inklusive eigenem Plan und Logs wirklich löschen?`)) return;
-  delete rootState.profiles[profileId];
-  if (rootState.activeProfileId === profileId) {
-    rootState.activeProfileId = Object.keys(rootState.profiles)[0] || null;
-  }
-  saveState();
-  closeModal();
-  render();
-  showToast(`Profil „${name}“ gelöscht.`);
+  openConfirmDialog({
+    title: 'Profil löschen?',
+    message: `Profil „${name}“ inklusive eigenem Plan, eigenen Übungen und Logs wirklich löschen?`,
+    confirmText: 'Endgültig löschen',
+    danger: true,
+    onConfirm: () => {
+      delete rootState.profiles[profileId];
+      if (rootState.activeProfileId === profileId) {
+        rootState.activeProfileId = Object.keys(rootState.profiles)[0] || null;
+      }
+      syncActiveCustomExercises();
+      saveState();
+      render();
+      showToast(`Profil „${name}“ gelöscht.`);
+    }
+  });
 }
 
 /* ============================================================================
@@ -1170,6 +1290,7 @@ function exportFullBackup(isAuto = false) {
       profile: u.profile,
       plan: u.plan,
       logs: u.logs,
+      customExercises: u.customExercises || [],
       settings: u.settings
     }
   };
@@ -1974,6 +2095,7 @@ function renderPlanTab(u) {
         <button class="btn btn-sm btn-primary" onclick="addNewDayPrompt()">+ Trainingstag</button>
         <button class="btn btn-sm" onclick="document.getElementById('hiddenExcelInput').click()">📊 Excel/CSV importieren</button>
         <button class="btn btn-sm" onclick="openAssistantModal()">🧬 Assistent</button>
+        <button class="btn btn-sm" onclick="openExerciseCatalogModal()">📚 Übungen</button>
         ${days.some((d) => d.exercises.length) ? `<button class="btn btn-sm" onclick="openExistingPlanWalkthrough()">🧭 Plan durchgehen</button>` : ''}
       </div>
       ${u.plan.meta?.splitReason ? `
@@ -2457,6 +2579,19 @@ function renderSettingsTab(u) {
     </div>
 
     <div class="card">
+      <div class="row-between" style="margin-bottom:8px;">
+        <div>
+          <h3 class="card-title">📚 Übungskatalog & Eigene Übungen</h3>
+          <p class="card-sub">${EXERCISES.length} Datenbank-Übungen · ${(u.customExercises || []).length} eigene Übung${(u.customExercises || []).length === 1 ? '' : 'en'}</p>
+        </div>
+      </div>
+      <div class="grid-2">
+        <button class="btn btn-sm" onclick="openExerciseCatalogModal()">🔍 Katalog öffnen</button>
+        <button class="btn btn-sm btn-primary" onclick="openCustomExerciseModal(null, { mode: 'catalog' })">+ Eigene Übung</button>
+      </div>
+    </div>
+
+    <div class="card">
       <h3 class="card-title" style="margin-bottom:10px;">Plan teilen & Backups</h3>
       <div style="display:flex;flex-direction:column;gap:8px;">
         ${u.plan ? `<button class="btn btn-primary" onclick="copyShareLink()">🔗 Plan als Link teilen</button>` : ''}
@@ -2471,9 +2606,12 @@ function renderSettingsTab(u) {
     </div>
 
     <div class="card">
-      <h3 class="card-title" style="margin-bottom:6px;">TrainFlow PWA v3.6</h3>
+      <div class="row-between" style="margin-bottom:6px;">
+        <h3 class="card-title">TrainFlow PWA v3.7</h3>
+        <button class="btn btn-xs" onclick="checkForAppUpdate()">🔄 Nach Updates suchen</button>
+      </div>
       <div class="small muted">
-        Datenbank: ${EXERCISES.length} Übungen · ${Object.keys(SCIENCE_RULES.movementPatterns).length} Muster · ${SCIENCE_RULES.evidenceReferences.length} Studien-Referenzen.<br/>
+        Datenbank: ${EXERCISES.length} + ${(u.customExercises || []).length} eigene Übungen · ${Object.keys(SCIENCE_RULES.movementPatterns).length} Muster · ${SCIENCE_RULES.evidenceReferences.length} Studien.<br/>
         • <strong>Android (Chrome):</strong> „App installieren“ oder Menü (⋮) → <em>App installieren</em>.<br/>
         • <strong>iPhone (Safari):</strong> Teilen (⬆️) → <em>Zum Home-Bildschirm</em>.
       </div>
@@ -2690,45 +2828,48 @@ function openAssistantModal() {
       </select>
     </div>
 
-    <div class="grid-2" style="margin-bottom:10px;">
-      <div>
-        <label class="field-label">Equipment</label>
-        <select id="astEquip">
-          <option value="studio">Studio (Freihantel + Maschinen)</option>
-          <option value="maschinen">Maschinen & Kabel</option>
-          <option value="hanteln">Kurzhanteln (Homegym)</option>
-          <option value="home">Nur Körpergewicht</option>
-        </select>
-      </div>
-      <div>
-        <label class="field-label">Schwerpunkt (Fokus)</label>
-        <select id="astFocus">
-          ${Object.entries(SCIENCE_RULES.userPersonalization.focusPresets).map(([k, f]) => `<option value="${k}" ${(p.focus || 'balanced') === k ? 'selected' : ''}>${esc(f.label)}</option>`).join('')}
-        </select>
-      </div>
-    </div>
-
-    <label class="field-label">Gelenk-Schonung</label>
-    <div class="row" style="gap:6px;margin-bottom:10px;">
-      <label class="chip-check"><input type="checkbox" class="ast-joint-cb" value="shoulder" ${joints.includes('shoulder') ? 'checked' : ''} /> Schulter</label>
-      <label class="chip-check"><input type="checkbox" class="ast-joint-cb" value="knee" ${joints.includes('knee') ? 'checked' : ''} /> Knie</label>
-      <label class="chip-check"><input type="checkbox" class="ast-joint-cb" value="lowerBack" ${joints.includes('lowerBack') ? 'checked' : ''} /> Unterer Rücken</label>
-    </div>
-
-    <label class="field-label">Zusatzsport</label>
-    <select id="astSportType" style="margin-bottom:8px;">
-      <option value="" ${!p.sportType ? 'selected' : ''}>Kein fester Zusatzsport</option>
-      ${Object.entries(SCIENCE_RULES.sportIntegration).map(([k, s]) => `<option value="${k}" ${k === p.sportType ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}
+    <label class="field-label">Equipment</label>
+    <select id="astEquip" style="margin-bottom:12px;">
+      <option value="studio">Studio (Freihantel + Maschinen)</option>
+      <option value="maschinen">Maschinen & Kabel</option>
+      <option value="hanteln">Kurzhanteln (Homegym)</option>
+      <option value="home">Nur Körpergewicht</option>
     </select>
 
-    <label class="field-label">Sporttage</label>
-    <div class="row" style="gap:6px;margin-bottom:14px;">
-      ${WEEKDAYS.map((w) => `
-        <label class="chip-check">
-          <input type="checkbox" class="ast-sport-cb" value="${w.idx}" ${sDays.includes(w.idx) ? 'checked' : ''} /> ${w.short}
-        </label>
-      `).join('')}
-    </div>
+    <details class="ast-details" ${(joints.length || p.sportType || (p.focus && p.focus !== 'balanced')) ? 'open' : ''}>
+      <summary>
+        <span>⚙️ Feintuning, Gelenke & Zusatzsport</span>
+        <span class="badge">${(joints.length || p.sportType || (p.focus && p.focus !== 'balanced')) ? 'Aktiv' : 'Optional ▾'}</span>
+      </summary>
+      <div class="ast-details-body">
+        <label class="field-label">Schwerpunkt (Fokus)</label>
+        <select id="astFocus" style="margin-bottom:10px;">
+          ${Object.entries(SCIENCE_RULES.userPersonalization.focusPresets).map(([k, f]) => `<option value="${k}" ${(p.focus || 'balanced') === k ? 'selected' : ''}>${esc(f.label)}</option>`).join('')}
+        </select>
+
+        <label class="field-label">Gelenk-Schonung</label>
+        <div class="row" style="gap:6px;margin-bottom:10px;">
+          <label class="chip-check"><input type="checkbox" class="ast-joint-cb" value="shoulder" ${joints.includes('shoulder') ? 'checked' : ''} /> Schulter</label>
+          <label class="chip-check"><input type="checkbox" class="ast-joint-cb" value="knee" ${joints.includes('knee') ? 'checked' : ''} /> Knie</label>
+          <label class="chip-check"><input type="checkbox" class="ast-joint-cb" value="lowerBack" ${joints.includes('lowerBack') ? 'checked' : ''} /> Unterer Rücken</label>
+        </div>
+
+        <label class="field-label">Zusatzsport</label>
+        <select id="astSportType" style="margin-bottom:8px;">
+          <option value="" ${!p.sportType ? 'selected' : ''}>Kein fester Zusatzsport</option>
+          ${Object.entries(SCIENCE_RULES.sportIntegration).map(([k, s]) => `<option value="${k}" ${k === p.sportType ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}
+        </select>
+
+        <label class="field-label">Sporttage</label>
+        <div class="row" style="gap:6px;">
+          ${WEEKDAYS.map((w) => `
+            <label class="chip-check">
+              <input type="checkbox" class="ast-sport-cb" value="${w.idx}" ${sDays.includes(w.idx) ? 'checked' : ''} /> ${w.short}
+            </label>
+          `).join('')}
+        </div>
+      </div>
+    </details>
 
     <div style="display:flex;flex-direction:column;gap:8px;">
       <div class="grid-2">
@@ -2776,12 +2917,61 @@ function applyAssistantPlan(mode = 'fast') {
     return;
   }
 
-  u.plan = result.plan;
+  openPostCreatePlanNameModal(result.plan, options);
+}
+
+function openPostCreatePlanNameModal(planObj, options) {
+  postCreateDraft = { plan: planObj, options };
+  const totalEx = (planObj.days || []).reduce((sum, d) => sum + d.exercises.length, 0);
+  const totalSets = (planObj.days || []).reduce((sum, d) => sum + d.exercises.reduce((a, e) => a + (Number(e.sets) || 0), 0), 0);
+
+  openModal(`
+    <div class="row-between" style="margin-bottom:6px;">
+      <span class="badge badge-ok">✓ Plan bereit</span>
+      <button class="btn btn-xs btn-ghost" onclick="closeModal()">✕</button>
+    </div>
+    <h3 style="margin:0 0 6px;">Wie soll dein Plan heißen?</h3>
+    <div class="row" style="gap:5px;margin-bottom:12px;">
+      <span class="badge">${planObj.days.length} Tage</span>
+      <span class="badge">${totalEx} Übungen</span>
+      <span class="badge">${totalSets} Sätze/Wo.</span>
+    </div>
+
+    <label class="field-label">Plan-Name (optional anpassen)</label>
+    <input id="postCreatePlanName" value="${esc(planObj.name)}" placeholder="z. B. Mein Winter-Split" onkeydown="if(event.key==='Enter'){event.preventDefault();confirmPostCreatePlan();}" style="margin-bottom:14px;" />
+
+    <div style="display:flex;flex-direction:column;gap:8px;">
+      <button class="btn btn-primary btn-block" onclick="confirmPostCreatePlan()">✓ Plan speichern & öffnen</button>
+      <button class="btn btn-sm btn-block" onclick="switchPostCreateToWalkthrough()">🧭 Doch ausführlich durchgehen</button>
+    </div>
+  `);
+  setTimeout(() => {
+    const inp = document.getElementById('postCreatePlanName');
+    if (inp) { inp.focus(); inp.select(); }
+  }, 30);
+}
+
+function confirmPostCreatePlan() {
+  if (!postCreateDraft) return;
+  const u = getActiveUser();
+  const customName = (document.getElementById('postCreatePlanName')?.value || '').trim();
+  if (customName) postCreateDraft.plan.name = customName;
+  u.plan = postCreateDraft.plan;
   u.activeSession = null;
+  postCreateDraft = null;
   saveState();
   closeModal();
   switchTab('plan');
-  showToast('Plan erstellt!');
+  showToast(`Plan „${u.plan.name}“ gespeichert!`);
+}
+
+function switchPostCreateToWalkthrough() {
+  if (!postCreateDraft) return;
+  const customName = (document.getElementById('postCreatePlanName')?.value || '').trim();
+  if (customName) postCreateDraft.plan.name = customName;
+  const { plan, options } = postCreateDraft;
+  postCreateDraft = null;
+  startPlanWalkthrough(plan, options, false);
 }
 
 function openExistingPlanWalkthrough() {
@@ -2811,6 +3001,7 @@ function startPlanWalkthrough(draftPlan, options, isExistingPlan = false) {
     options,
     isExistingPlan,
     step: -1, // -1 = Intro/Übersicht, 0..N-1 = Übungen, N = Abschluss
+    tab: 'why', // 'why' | 'howto' | 'alts'
     originals,
     swappedKeys: {},
     previewAltId: null
@@ -2833,10 +3024,24 @@ function wtGoToStep(stepIdx) {
   if (!planWalkthrough) return;
   const flat = getWalkthroughFlatSteps();
   planWalkthrough.step = Math.max(-1, Math.min(flat.length, stepIdx));
+  planWalkthrough.tab = 'why';
   planWalkthrough.previewAltId = null;
   renderPlanWalkthroughModal();
   const modal = document.getElementById('modalContent');
   if (modal) modal.scrollTop = 0;
+}
+
+function wtSetTab(tab) {
+  if (!planWalkthrough) return;
+  planWalkthrough.tab = tab;
+  planWalkthrough.previewAltId = null;
+  renderPlanWalkthroughModal();
+}
+
+function wtSetPlanName(val) {
+  if (!planWalkthrough?.plan) return;
+  const clean = String(val || '').trim();
+  if (clean) planWalkthrough.plan.name = clean;
 }
 
 function wtJumpToDay(dayIdx) {
@@ -3009,13 +3214,16 @@ function renderPlanWalkthroughModal() {
         <span class="badge badge-ok">✓ Durchgang abgeschlossen</span>
         <button class="btn btn-xs btn-ghost" onclick="closeModal()">✕</button>
       </div>
-      <h3 style="margin:0 0 8px;">Dein geprüfter Plan: ${esc(plan.name)}</h3>
+      <h3 style="margin:0 0 8px;">Plan fertigstellen & benennen</h3>
       <div class="row" style="gap:6px;margin-bottom:10px;">
         <span class="badge">${plan.days.length} Tage</span>
         <span class="badge">${total} Übungen</span>
         <span class="badge">${totalSets} Sätze/Woche</span>
         ${swappedCount ? `<span class="badge badge-accent">${swappedCount} getauscht</span>` : ''}
       </div>
+
+      <label class="field-label">Plan-Name (optional anpassen)</label>
+      <input id="wtPlanNameInput" value="${esc(plan.name)}" placeholder="z. B. Mein Trainingsplan" oninput="wtSetPlanName(this.value)" style="margin-bottom:12px;" />
 
       ${plan.days.map((d, di) => `
         <div class="guide-section">
@@ -3109,81 +3317,96 @@ function renderPlanWalkthroughModal() {
       </div>
     </div>
 
-    <div class="guide-section" style="border-left:3px solid var(--accent);">
-      <div class="guide-section-title">Warum hier? (${esc(explain.orderTitle)})</div>
-      <div>${esc(explain.orderReason)}</div>
-      <ul class="wt-reason-list">
-        ${explain.selectionReasons.map((r) => `<li>${esc(r)}</li>`).join('')}
-      </ul>
-      <div class="small muted" style="margin-top:6px;">
-        <strong>RIR & Tempo:</strong> ${esc(explain.dosage.rirText)} · ${esc(explain.dosage.tempoText)}
-      </div>
+    <div class="wt-seg-tabs">
+      <button class="wt-seg-btn ${planWalkthrough.tab === 'why' ? 'active' : ''}" onclick="wtSetTab('why')">Warum & Muskeln</button>
+      <button class="wt-seg-btn ${planWalkthrough.tab === 'howto' ? 'active' : ''}" onclick="wtSetTab('howto')">Ausführung</button>
+      <button class="wt-seg-btn ${planWalkthrough.tab === 'alts' ? 'active' : ''}" onclick="wtSetTab('alts')">Alternativen (${alts.length})</button>
     </div>
 
-    <div class="guide-muscle-box">
-      <div>${guide.muscleMapSvg}</div>
-      <div style="font-size:0.82rem;display:flex;flex-direction:column;gap:6px;">
-        <div>
-          <div style="font-weight:800;font-size:0.74rem;color:var(--muted);text-transform:uppercase;margin-bottom:2px;">
-            <span class="legend-dot" style="background:var(--accent);"></span>Hauptmuskel
-          </div>
-          <div style="font-weight:700;">${esc(guide.primaryLabels.join(', '))}</div>
+    ${planWalkthrough.tab === 'why' ? `
+      <div class="guide-section" style="border-left:3px solid var(--accent);">
+        <div class="guide-section-title">Warum hier? (${esc(explain.orderTitle)})</div>
+        <div>${esc(explain.orderReason)}</div>
+        <ul class="wt-reason-list">
+          ${explain.selectionReasons.map((r) => `<li>${esc(r)}</li>`).join('')}
+        </ul>
+        <div class="small muted" style="margin-top:6px;">
+          <strong>RIR & Tempo:</strong> ${esc(explain.dosage.rirText)} · ${esc(explain.dosage.tempoText)}
         </div>
-        ${guide.secondaryLabels.length ? `
+      </div>
+
+      <div class="guide-muscle-box">
+        <div>${guide.muscleMapSvg}</div>
+        <div style="font-size:0.82rem;display:flex;flex-direction:column;gap:6px;">
           <div>
             <div style="font-weight:800;font-size:0.74rem;color:var(--muted);text-transform:uppercase;margin-bottom:2px;">
-              <span class="legend-dot" style="background:var(--sky);"></span>Mittrainiert
+              <span class="legend-dot" style="background:var(--accent);"></span>Hauptmuskel
             </div>
-            <div>${esc(guide.secondaryLabels.join(', '))}</div>
+            <div style="font-weight:700;">${esc(guide.primaryLabels.join(', '))}</div>
           </div>
-        ` : ''}
+          ${guide.secondaryLabels.length ? `
+            <div>
+              <div style="font-weight:800;font-size:0.74rem;color:var(--muted);text-transform:uppercase;margin-bottom:2px;">
+                <span class="legend-dot" style="background:var(--sky);"></span>Mittrainiert
+              </div>
+              <div>${esc(guide.secondaryLabels.join(', '))}</div>
+            </div>
+          ` : ''}
+        </div>
       </div>
-    </div>
+    ` : ''}
 
-    <div class="guide-section">
-      <div class="guide-section-title">So geht die Übung</div>
-      <div style="margin-bottom:6px;"><strong>Setup:</strong> ${esc(guide.setup)}</div>
-      <ol class="guide-steps">
-        ${guide.steps.map((s) => `<li>${esc(s)}</li>`).join('')}
-      </ol>
-      <div style="margin-top:7px;">
-        <div class="small" style="font-weight:750;color:var(--warn-text);margin-bottom:3px;">Typische Fehler vermeiden:</div>
+    ${planWalkthrough.tab === 'howto' ? `
+      <div class="guide-section">
+        <div class="guide-section-title">1. Startposition (Setup)</div>
+        <div>${esc(guide.setup)}</div>
+      </div>
+      <div class="guide-section">
+        <div class="guide-section-title">2. Ausführung</div>
+        <ol class="guide-steps">
+          ${guide.steps.map((s) => `<li>${esc(s)}</li>`).join('')}
+        </ol>
+      </div>
+      <div class="guide-section" style="border-left:3px solid var(--warn);">
+        <div class="guide-section-title">Häufige Fehler vermeiden</div>
         <ul class="guide-mistakes">
           ${guide.mistakes.map((m) => `<li>${esc(m)}</li>`).join('')}
         </ul>
       </div>
-    </div>
+    ` : ''}
 
-    <div class="guide-section">
-      <div class="row-between" style="margin-bottom:6px;">
-        <div class="guide-section-title" style="margin:0;">Magst du sie nicht? Alternativen</div>
-        ${day.exercises.length > 1 ? `<button class="btn btn-xs btn-danger" onclick="wtRemoveCurrentExercise()">Übung streichen</button>` : ''}
-      </div>
-      ${alts.length ? alts.map((a) => `
-        <div class="wt-alt-card">
-          <div style="min-width:0;flex:1;">
-            <div style="font-weight:750;font-size:0.86rem;">
-              ${esc(a.name)}
-              ${a.isJointSafe && (planWalkthrough.options.avoidJoints || []).length ? '<span class="badge badge-ok" style="font-size:0.62rem;padding:1px 5px;">Schont Gelenk</span>' : ''}
-            </div>
-            <div class="small muted">${esc(a.equipment)}${a.lengthenedBias ? ' · Dehnungsreiz' : ''}${!a.fitsEquip ? ' · Anderes Equipment' : ''}</div>
-          </div>
-          <div class="row" style="gap:4px;flex-shrink:0;">
-            <button class="btn btn-xs btn-guide" onclick="wtToggleAltPreview('${a.id}')">${planWalkthrough.previewAltId === a.id ? 'Schließen' : 'ⓘ Bild'}</button>
-            <button class="btn btn-xs btn-primary" onclick="wtSwapCurrentExercise('${a.id}')">Tauschen</button>
-          </div>
+    ${planWalkthrough.tab === 'alts' ? `
+      <div class="guide-section">
+        <div class="row-between" style="margin-bottom:6px;">
+          <div class="guide-section-title" style="margin:0;">Magst du sie nicht? Tauschen</div>
+          ${day.exercises.length > 1 ? `<button class="btn btn-xs btn-danger" onclick="wtRemoveCurrentExercise()">Übung streichen</button>` : ''}
         </div>
-        ${previewGuide && planWalkthrough.previewAltId === a.id ? `
-          <div class="wt-alt-preview">
-            ${previewGuide.illustrationSvg}
-            <div class="small" style="margin-top:6px;"><strong>Setup:</strong> ${esc(previewGuide.setup)}</div>
-            <div class="row" style="justify-content:flex-end;margin-top:8px;">
-              <button class="btn btn-xs btn-primary" onclick="wtSwapCurrentExercise('${a.id}')">✓ Diese Übung übernehmen</button>
+        ${alts.length ? alts.map((a) => `
+          <div class="wt-alt-card">
+            <div style="min-width:0;flex:1;">
+              <div style="font-weight:750;font-size:0.86rem;">
+                ${esc(a.name)}
+                ${a.isJointSafe && (planWalkthrough.options.avoidJoints || []).length ? '<span class="badge badge-ok" style="font-size:0.62rem;padding:1px 5px;">Schont Gelenk</span>' : ''}
+              </div>
+              <div class="small muted">${esc(a.equipment)}${a.lengthenedBias ? ' · Dehnungsreiz' : ''}${!a.fitsEquip ? ' · Anderes Equipment' : ''}</div>
+            </div>
+            <div class="row" style="gap:4px;flex-shrink:0;">
+              <button class="btn btn-xs btn-guide" onclick="wtToggleAltPreview('${a.id}')">${planWalkthrough.previewAltId === a.id ? 'Schließen' : 'ⓘ Bild'}</button>
+              <button class="btn btn-xs btn-primary" onclick="wtSwapCurrentExercise('${a.id}')">Tauschen</button>
             </div>
           </div>
-        ` : ''}
-      `).join('') : `<div class="small muted">Keine weiteren Alternativen im gleichen Bewegungsmuster verfügbar.</div>`}
-    </div>
+          ${previewGuide && planWalkthrough.previewAltId === a.id ? `
+            <div class="wt-alt-preview">
+              ${previewGuide.illustrationSvg}
+              <div class="small" style="margin-top:6px;"><strong>Setup:</strong> ${esc(previewGuide.setup)}</div>
+              <div class="row" style="justify-content:flex-end;margin-top:8px;">
+                <button class="btn btn-xs btn-primary" onclick="wtSwapCurrentExercise('${a.id}')">✓ Diese Übung übernehmen</button>
+              </div>
+            </div>
+          ` : ''}
+        `).join('') : `<div class="small muted">Keine weiteren Alternativen im gleichen Bewegungsmuster verfügbar.</div>`}
+      </div>
+    ` : ''}
 
     <div class="wt-footer">
       <button class="btn btn-sm" onclick="wtGoToStep(${step - 1})">← Zurück</button>
@@ -3194,16 +3417,37 @@ function renderPlanWalkthroughModal() {
 }
 
 function startBlankPlan() {
+  openModal(`
+    <h3 style="margin:0 0 10px;">Neuen Plan anlegen</h3>
+    <label class="field-label">Plan-Name</label>
+    <input id="blankPlanName" value="Mein Trainingsplan" placeholder="z. B. Push / Pull / Beine" style="margin-bottom:10px;" />
+    <label class="field-label">Name des ersten Trainingstags</label>
+    <input id="blankDayName" value="Tag 1" placeholder="z. B. Ganzkörper oder Push" onkeydown="if(event.key==='Enter'){event.preventDefault();confirmBlankPlan();}" style="margin-bottom:14px;" />
+    <div class="row" style="justify-content:flex-end;">
+      <button class="btn" onclick="closeModal()">Abbrechen</button>
+      <button class="btn btn-primary" onclick="confirmBlankPlan()">Plan erstellen</button>
+    </div>
+  `);
+  setTimeout(() => {
+    const inp = document.getElementById('blankPlanName');
+    if (inp) { inp.focus(); inp.select(); }
+  }, 30);
+}
+
+function confirmBlankPlan() {
   const u = getActiveUser();
-  const d1 = { id: uid('day'), name: 'Tag 1', exercises: [] };
+  const planName = (document.getElementById('blankPlanName')?.value || '').trim() || 'Mein Trainingsplan';
+  const dayName = (document.getElementById('blankDayName')?.value || '').trim() || 'Tag 1';
+  const d1 = { id: uid('day'), name: dayName, exercises: [] };
   const schedule = {};
   WEEKDAYS.forEach((w) => { schedule[w.idx] = { type: 'rest' }; });
   schedule[1] = { type: 'day', dayId: d1.id };
-  u.plan = { id: uid('plan'), name: 'Mein Trainingsplan', days: [d1], schedule };
+  u.plan = { id: uid('plan'), name: planName, days: [d1], schedule };
   u.activeSession = null;
   saveState();
+  closeModal();
   switchTab('plan');
-  showToast('Leerer Plan angelegt – füge jetzt Übungen hinzu.');
+  showToast(`Plan „${planName}“ angelegt!`);
 }
 
 async function handleJsonFile(event) {
@@ -3223,6 +3467,8 @@ async function handleJsonFile(event) {
       u.isCustomProfile = typeof parsed.data.isCustomProfile === 'boolean'
         ? parsed.data.isCustomProfile
         : hasCustomProfileValues(restoredProfile);
+      u.customExercises = Array.isArray(parsed.data.customExercises) ? parsed.data.customExercises : [];
+      syncActiveCustomExercises();
       u.plan = enrichPlanExercises(parsed.data.plan || null);
       u.logs = Array.isArray(parsed.data.logs) ? parsed.data.logs : [];
       u.settings = { ...defaultSettings(), ...(parsed.data.settings || {}) };
@@ -3245,26 +3491,41 @@ async function handleJsonFile(event) {
   }
 }
 
-function openEditExerciseModal(dayId, exId) {
+function openEditExerciseModal(dayId, exId, prefillDbId = null) {
   const u = getActiveUser();
   const day = u?.plan?.days.find((d) => d.id === dayId);
   if (!day) return;
-  const ex = exId ? day.exercises.find((e) => e.id === exId) : {
+  let ex = exId ? day.exercises.find((e) => e.id === exId) : {
     id: null, dbId: null, name: '', muscle: 'Brust', weight: '', weightType: '', equipment: '',
     sets: 3, reps: 10, topSetNote: '', note: '', cue: '', maxedOut: false
   };
+  if (prefillDbId) {
+    const picked = findExerciseById(prefillDbId);
+    if (picked) {
+      ex = {
+        ...ex,
+        dbId: picked.id,
+        name: picked.name,
+        muscle: picked.uiGroup || ex.muscle,
+        weightType: picked.defaultWeightType || ex.weightType,
+        equipment: picked.equipment || ex.equipment,
+        cue: picked.cue || ex.cue,
+        reps: picked.defaultReps || (picked.defaultRepRange ? Math.round((picked.defaultRepRange[0] + picked.defaultRepRange[1]) / 2) : ex.reps)
+      };
+    }
+  }
 
   openModal(`
-    <h3 style="margin:0 0 10px;">${exId ? 'Übung bearbeiten' : 'Neue Übung'} (${esc(day.name)})</h3>
-
-    <div class="row-between" style="margin-bottom:4px;">
-      <label class="field-label" style="margin:0;">Übungsdatenbank (${EXERCISES.length} Übungen)</label>
+    <div class="row-between" style="margin-bottom:8px;">
+      <h3 style="margin:0;">${exId ? 'Übung bearbeiten' : 'Neue Übung'} (${esc(day.name)})</h3>
       <button class="btn btn-xs btn-guide" onclick="openEditorExGuide()">ⓘ Anleitung</button>
     </div>
-    <select id="exDbPicker" onchange="fillFromDbPicker(this.value)" style="margin-bottom:10px;">
-      <option value="">– Frei eingeben oder aus Datenbank wählen –</option>
-      ${EXERCISES.map((e) => `<option value="${e.id}" ${e.id === ex.dbId ? 'selected' : ''}>${esc(e.name)} (${esc(e.uiGroup)} · ${esc(e.equipment)})</option>`).join('')}
-    </select>
+
+    <input type="hidden" id="exDbPicker" value="${esc(ex.dbId || '')}" />
+    <div class="grid-2" style="margin-bottom:10px;">
+      <button class="btn btn-sm btn-primary" onclick="openExercisePickerModal({ mode: 'planEditor', dayId: '${dayId}', exId: '${exId || ''}' })">🔍 Übung suchen</button>
+      <button class="btn btn-sm" onclick="openCustomExerciseModal(null, { mode: 'planEditor', dayId: '${dayId}', exId: '${exId || ''}' })">+ Eigene Übung</button>
+    </div>
 
     <label class="field-label">Übungsname</label>
     <input id="exName" value="${esc(ex.name)}" placeholder="z. B. Brustpresse-Maschine" style="margin-bottom:8px;" />
@@ -3386,20 +3647,21 @@ function movePlanEx(dayId, idx, dir) {
   render();
 }
 
-function openAddSessionExModal() {
+function openAddSessionExModal(prefillDbId = null) {
+  const picked = prefillDbId ? findExerciseById(prefillDbId) : null;
+  const defReps = picked ? (picked.defaultReps || (picked.defaultRepRange ? Math.round((picked.defaultRepRange[0] + picked.defaultRepRange[1]) / 2) : 12)) : 12;
   openModal(`
     <h3 style="margin:0 0 8px;">Übung für heute hinzufügen</h3>
-    <label class="field-label">Aus Datenbank wählen (optional)</label>
-    <select onchange="fillSessionExFromDb(this.value)" style="margin-bottom:8px;">
-      <option value="">– Frei eingeben –</option>
-      ${EXERCISES.map((e) => `<option value="${e.id}">${esc(e.name)} (${esc(e.uiGroup)})</option>`).join('')}
-    </select>
+    <div class="grid-2" style="margin-bottom:10px;">
+      <button class="btn btn-sm btn-primary" onclick="openExercisePickerModal({ mode: 'sessionAdd' })">🔍 Übung suchen</button>
+      <button class="btn btn-sm" onclick="openCustomExerciseModal(null, { mode: 'sessionAdd' })">+ Eigene Übung</button>
+    </div>
     <label class="field-label">Übungsname</label>
-    <input id="sessExName" placeholder="z. B. Face Pulls" style="margin-bottom:8px;" />
+    <input id="sessExName" value="${esc(picked?.name || '')}" placeholder="z. B. Face Pulls" style="margin-bottom:8px;" />
     <div class="grid-3" style="margin-bottom:10px;">
       <div><label class="field-label">Gewicht</label><input id="sessExW" type="number" step="0.5" placeholder="?" /></div>
       <div><label class="field-label">Sätze</label><input id="sessExS" type="number" value="3" /></div>
-      <div><label class="field-label">Wdh.</label><input id="sessExR" type="number" value="12" /></div>
+      <div><label class="field-label">Wdh.</label><input id="sessExR" type="number" value="${defReps}" /></div>
     </div>
     <div class="row" style="justify-content:flex-end;">
       <button class="btn" onclick="closeModal()">Abbrechen</button>
@@ -3408,13 +3670,327 @@ function openAddSessionExModal() {
   `);
 }
 
-function fillSessionExFromDb(dbId) {
-  const dbEx = findExerciseById(dbId);
-  if (!dbEx) return;
-  document.getElementById('sessExName').value = dbEx.name;
-  if (dbEx.defaultRepRange) {
-    document.getElementById('sessExR').value = Math.round((dbEx.defaultRepRange[0] + dbEx.defaultRepRange[1]) / 2);
+function openExerciseCatalogModal() {
+  openExercisePickerModal({ mode: 'catalog' });
+}
+
+function openExercisePickerModal(context = { mode: 'catalog' }) {
+  exPickerState = {
+    context,
+    query: '',
+    group: 'Alle',
+    equip: 'Alle'
+  };
+  const titleMap = {
+    catalog: '📚 Übungskatalog',
+    planEditor: '🔍 Übung auswählen',
+    sessionAdd: '🔍 Übung für heute wählen'
+  };
+  const chips = ['Alle', 'Eigene', ...MUSCLE_GROUPS.filter((m) => m !== 'Ganzkörper / Sonstiges')];
+
+  openModal(`
+    <div class="row-between" style="margin-bottom:8px;">
+      <h3 style="margin:0;">${titleMap[context.mode] || '🔍 Übung suchen'}</h3>
+      <div class="row" style="gap:4px;">
+        <button class="btn btn-xs btn-primary" onclick="openCustomFromPicker()">+ Eigene</button>
+        <button class="btn btn-xs btn-ghost" onclick="closeModal()">✕</button>
+      </div>
+    </div>
+
+    <input id="exPickerSearch" type="search" placeholder="Suche nach Name, Muskel oder Gerät …" oninput="updateExPickerSearch(this.value)" style="margin-bottom:8px;" />
+
+    <div class="ex-chip-row" id="exPickerChips">
+      ${chips.map((g) => `<button class="ex-chip ${g === 'Alle' ? 'active' : ''}" onclick="setExPickerGroup('${esc(g)}')">${esc(g)}</button>`).join('')}
+    </div>
+
+    <div class="row-between" style="margin-bottom:6px;">
+      <span class="small muted" id="exPickerCount"></span>
+      <select id="exPickerEquip" style="width:auto;min-height:28px;padding:3px 8px;font-size:0.76rem;" onchange="setExPickerEquip(this.value)">
+        <option value="Alle">Alle Geräte</option>
+        <option value="Maschine">Maschine</option>
+        <option value="Kabel">Kabelzug</option>
+        <option value="Freihantel">Freihantel</option>
+        <option value="Körpergewicht">Körpergewicht</option>
+      </select>
+    </div>
+
+    <div class="ex-picker-list" id="exPickerList"></div>
+
+    <div class="row-between" style="margin-top:10px;">
+      ${context.mode === 'planEditor'
+        ? `<button class="btn btn-sm" onclick="openEditExerciseModal('${context.dayId}', '${context.exId || ''}')">← Zurück</button>`
+        : (context.mode === 'sessionAdd'
+            ? `<button class="btn btn-sm" onclick="openAddSessionExModal()">← Zurück</button>`
+            : '<span></span>')}
+      <button class="btn btn-sm" onclick="closeModal()">Schließen</button>
+    </div>
+  `);
+  renderExPickerList();
+  setTimeout(() => document.getElementById('exPickerSearch')?.focus(), 40);
+}
+
+function updateExPickerSearch(val) {
+  if (!exPickerState) return;
+  exPickerState.query = String(val || '');
+  renderExPickerList();
+}
+
+function setExPickerGroup(group) {
+  if (!exPickerState) return;
+  exPickerState.group = group;
+  document.querySelectorAll('#exPickerChips .ex-chip').forEach((btn) => {
+    btn.classList.toggle('active', btn.textContent === group);
+  });
+  renderExPickerList();
+}
+
+function setExPickerEquip(equip) {
+  if (!exPickerState) return;
+  exPickerState.equip = equip;
+  renderExPickerList();
+}
+
+function renderExPickerList() {
+  if (!exPickerState) return;
+  const listEl = document.getElementById('exPickerList');
+  const countEl = document.getElementById('exPickerCount');
+  if (!listEl) return;
+
+  const q = exPickerState.query.trim().toLowerCase();
+  const grp = exPickerState.group;
+  const eq = exPickerState.equip;
+  const isCatalog = exPickerState.context.mode === 'catalog';
+
+  const all = getAllExercises();
+  const filtered = all.filter((ex) => {
+    if (grp === 'Eigene' && !ex.isCustom) return false;
+    if (grp !== 'Alle' && grp !== 'Eigene' && ex.uiGroup !== grp) return false;
+    if (eq !== 'Alle' && ex.equipment !== eq) return false;
+    if (!q) return true;
+    const hay = `${ex.name} ${ex.uiGroup} ${ex.equipment} ${(ex.aliases || []).join(' ')} ${ex.cue || ''}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  if (countEl) {
+    countEl.textContent = `${filtered.length} Übung${filtered.length === 1 ? '' : 'en'} gefunden`;
   }
+
+  if (!filtered.length) {
+    listEl.innerHTML = `
+      <div class="alert alert-info" style="margin-bottom:4px;">
+        Keine passende Übung gefunden${q ? ` für „${esc(exPickerState.query.trim())}“` : ''}.
+      </div>
+      <button class="btn btn-primary btn-sm btn-block" onclick="openCustomFromPicker()">
+        + ${q ? `„${esc(exPickerState.query.trim())}“ als eigene Übung anlegen` : 'Eigene Übung anlegen'}
+      </button>
+    `;
+    return;
+  }
+
+  listEl.innerHTML = filtered.map((ex) => `
+    <div class="ex-picker-item">
+      <div style="min-width:0;flex:1;${isCatalog ? '' : 'cursor:pointer;'}" ${isCatalog ? '' : `onclick="selectExerciseFromPicker('${ex.id}')"`}>
+        <div style="font-weight:750;font-size:0.88rem;">
+          ${esc(ex.name)}
+          ${ex.isCustom ? '<span class="badge badge-sky" style="font-size:0.62rem;padding:1px 5px;">Eigene</span>' : ''}
+        </div>
+        <div class="small muted">${esc(ex.uiGroup)} · ${esc(ex.equipment)}${ex.lengthenedBias ? ' · Dehnungsreiz' : ''}</div>
+      </div>
+      <div class="row" style="gap:4px;flex-shrink:0;">
+        <button class="btn btn-xs btn-guide" title="Anleitung & Bild" onclick="openGuideFromPicker('${ex.id}')">ⓘ</button>
+        ${isCatalog
+          ? (ex.isCustom ? `<button class="btn btn-xs" onclick="openCustomExerciseModal('${ex.id}', { mode: 'catalog' })">✎</button>` : '')
+          : `<button class="btn btn-xs btn-primary" onclick="selectExerciseFromPicker('${ex.id}')">Wählen</button>`}
+      </div>
+    </div>
+  `).join('');
+}
+
+function openGuideFromPicker(dbId) {
+  const savedState = exPickerState ? JSON.parse(JSON.stringify(exPickerState)) : null;
+  guideBackAction = () => {
+    if (!savedState) return;
+    openExercisePickerModal(savedState.context);
+    exPickerState.query = savedState.query;
+    exPickerState.group = savedState.group;
+    exPickerState.equip = savedState.equip;
+    const inp = document.getElementById('exPickerSearch');
+    if (inp) inp.value = savedState.query;
+    const eqSel = document.getElementById('exPickerEquip');
+    if (eqSel) eqSel.value = savedState.equip;
+    setExPickerGroup(savedState.group);
+  };
+  renderExerciseGuideModal(getExerciseGuide(dbId));
+}
+
+function returnFromGuide() {
+  const fn = guideBackAction;
+  guideBackAction = null;
+  if (fn) fn();
+  else closeModal();
+}
+
+function selectExerciseFromPicker(dbId) {
+  if (!exPickerState) return;
+  const ctx = exPickerState.context;
+  exPickerState = null;
+  if (ctx.mode === 'planEditor') {
+    openEditExerciseModal(ctx.dayId, ctx.exId || null, dbId);
+  } else if (ctx.mode === 'sessionAdd') {
+    openAddSessionExModal(dbId);
+  } else {
+    openExerciseGuideById(dbId);
+  }
+}
+
+function openCustomFromPicker() {
+  const prefillName = exPickerState?.query?.trim() || '';
+  const prefillGroup = (exPickerState?.group && exPickerState.group !== 'Alle' && exPickerState.group !== 'Eigene')
+    ? exPickerState.group
+    : 'Brust';
+  const ctx = exPickerState?.context || { mode: 'catalog' };
+  openCustomExerciseModal(null, ctx, prefillName, prefillGroup);
+}
+
+function openCustomExerciseModal(customId = null, returnContext = { mode: 'catalog' }, prefillName = '', prefillGroup = 'Brust') {
+  const u = getActiveUser();
+  const existing = customId ? (u.customExercises || []).find((e) => e.id === customId) : null;
+  const item = existing || {
+    id: null,
+    name: prefillName || '',
+    uiGroup: prefillGroup || 'Brust',
+    equipment: 'Maschine',
+    defaultWeightType: 'total',
+    defaultReps: 10,
+    customSetup: '',
+    customSteps: [],
+    customMistakes: [],
+    cue: ''
+  };
+  const ctxEncoded = encodeURIComponent(JSON.stringify(returnContext || { mode: 'catalog' }));
+
+  openModal(`
+    <div class="row-between" style="margin-bottom:8px;">
+      <h3 style="margin:0;">${existing ? 'Eigene Übung bearbeiten' : 'Eigene Übung anlegen'}</h3>
+      <button class="btn btn-xs btn-ghost" onclick="closeModal()">✕</button>
+    </div>
+
+    <label class="field-label">Übungsname *</label>
+    <input id="ceName" value="${esc(item.name)}" placeholder="z. B. Kabel-Rudern einarmig kniend" style="margin-bottom:9px;" />
+
+    <div class="grid-2" style="margin-bottom:9px;">
+      <div>
+        <label class="field-label">Haupt-Muskelgruppe</label>
+        <select id="ceGroup">
+          ${MUSCLE_GROUPS.map((m) => `<option value="${esc(m)}" ${m === item.uiGroup ? 'selected' : ''}>${esc(m)}</option>`).join('')}
+        </select>
+      </div>
+      <div>
+        <label class="field-label">Geräteart</label>
+        <select id="ceEquip">
+          ${EQUIP_TYPES.filter((e) => e.id).map((eq) => `<option value="${eq.id}" ${eq.id === (item.equipment || 'Maschine') ? 'selected' : ''}>${esc(eq.label)}</option>`).join('')}
+        </select>
+      </div>
+    </div>
+
+    <div class="grid-2" style="margin-bottom:9px;">
+      <div>
+        <label class="field-label">Gewichtsart</label>
+        <select id="ceWeightType">
+          ${WEIGHT_TYPES.filter((w) => w.id).map((w) => `<option value="${w.id}" ${w.id === (item.defaultWeightType || 'total') ? 'selected' : ''}>${esc(w.label)}</option>`).join('')}
+        </select>
+      </div>
+      <div>
+        <label class="field-label">Standard-Wdh.</label>
+        <input id="ceReps" type="number" min="1" max="120" value="${item.defaultReps || 10}" />
+      </div>
+    </div>
+
+    <label class="field-label">Setup / Ausführungshinweis (optional)</label>
+    <textarea id="ceSetup" rows="2" placeholder="z. B. Sitzhöhe 4, Schulterblätter stabil, langsam absenken …" style="margin-bottom:9px;">${esc(item.customSetup || item.cue || '')}</textarea>
+
+    <label class="field-label">Typische Fehler / Notiz (optional, je Zeile 1 Punkt)</label>
+    <textarea id="ceMistakes" rows="2" placeholder="z. B. Kein Schwung aus dem Rücken" style="margin-bottom:12px;">${esc((item.customMistakes || []).join('
+'))}</textarea>
+
+    <div class="row-between">
+      ${existing ? `<button class="btn btn-danger btn-sm" onclick="deleteCustomExercise('${existing.id}')">Löschen</button>` : '<span></span>'}
+      <div class="row" style="gap:6px;">
+        <button class="btn" onclick="closeModal()">Abbrechen</button>
+        <button class="btn btn-primary" onclick="saveCustomExerciseModal('${existing?.id || ''}', '${ctxEncoded}')">${returnContext?.mode === 'catalog' ? 'Speichern' : 'Speichern & wählen'}</button>
+      </div>
+    </div>
+  `);
+  setTimeout(() => document.getElementById('ceName')?.focus(), 30);
+}
+
+function saveCustomExerciseModal(customId, ctxEncoded) {
+  const name = (document.getElementById('ceName')?.value || '').trim();
+  if (!name) { showToast('Bitte einen Übungsnamen eingeben.'); return; }
+  const u = getActiveUser();
+  if (!Array.isArray(u.customExercises)) u.customExercises = [];
+
+  const setup = (document.getElementById('ceSetup')?.value || '').trim();
+  const mistakesRaw = (document.getElementById('ceMistakes')?.value || '').trim();
+  const mistakes = mistakesRaw ? mistakesRaw.split(/
+?
+/).map((s) => s.trim()).filter(Boolean) : [];
+
+  const rec = buildCustomExerciseRecord({
+    id: customId || undefined,
+    name,
+    uiGroup: document.getElementById('ceGroup')?.value || 'Brust',
+    equipment: document.getElementById('ceEquip')?.value || 'Maschine',
+    defaultWeightType: document.getElementById('ceWeightType')?.value || 'total',
+    defaultReps: Number(document.getElementById('ceReps')?.value) || 10,
+    cue: setup,
+    customSetup: setup,
+    customMistakes: mistakes
+  });
+
+  if (customId) {
+    const idx = u.customExercises.findIndex((e) => e.id === customId);
+    if (idx >= 0) u.customExercises[idx] = rec;
+    else u.customExercises.push(rec);
+  } else {
+    u.customExercises.push(rec);
+  }
+
+  syncActiveCustomExercises();
+  saveState();
+
+  let ctx = { mode: 'catalog' };
+  try { ctx = JSON.parse(decodeURIComponent(ctxEncoded || '')); } catch (e) {}
+
+  showToast(`Eigene Übung „${rec.name}“ gespeichert!`);
+  if (ctx.mode === 'planEditor') {
+    openEditExerciseModal(ctx.dayId, ctx.exId || null, rec.id);
+  } else if (ctx.mode === 'sessionAdd') {
+    openAddSessionExModal(rec.id);
+  } else {
+    openExerciseCatalogModal();
+    render();
+  }
+}
+
+function deleteCustomExercise(customId) {
+  const u = getActiveUser();
+  const ex = (u.customExercises || []).find((e) => e.id === customId);
+  if (!ex) return;
+  openConfirmDialog({
+    title: 'Eigene Übung löschen?',
+    message: `„${ex.name}“ wirklich aus deinen eigenen Übungen entfernen? Bereits geplante Tage behalten ihren Eintrag.`,
+    confirmText: 'Löschen',
+    danger: true,
+    onConfirm: () => {
+      u.customExercises = (u.customExercises || []).filter((e) => e.id !== customId);
+      syncActiveCustomExercises();
+      saveState();
+      render();
+      openExerciseCatalogModal();
+      showToast(`„${ex.name}“ gelöscht.`);
+    }
+  });
 }
 
 function confirmAddSessionEx() {
@@ -3453,12 +4029,20 @@ function openSwitchDayConfirm() {
 }
 
 function discardActiveSession() {
-  const u = getActiveUser();
-  if (!confirm('Aktuelle Trainingseinheit wirklich verwerfen?')) return;
-  u.activeSession = null;
-  stopRestTimer();
-  saveState();
-  render();
+  openConfirmDialog({
+    title: 'Einheit verwerfen?',
+    message: 'Aktuelle Trainingseinheit wirklich abbrechen? Nicht gespeicherte Sätze gehen verloren.',
+    confirmText: 'Verwerfen',
+    danger: true,
+    onConfirm: () => {
+      const u = getActiveUser();
+      u.activeSession = null;
+      stopRestTimer();
+      saveState();
+      render();
+      showToast('Einheit verworfen');
+    }
+  });
 }
 
 function viewLogDetails(logId) {
@@ -3480,11 +4064,19 @@ function viewLogDetails(logId) {
 }
 
 function deleteLog(logId) {
-  const u = getActiveUser();
-  if (!confirm('Diesen Trainingseintrag löschen?')) return;
-  u.logs = u.logs.filter((l) => l.id !== logId);
-  saveState();
-  render();
+  openConfirmDialog({
+    title: 'Trainingseintrag löschen?',
+    message: 'Dieser gespeicherte Trainingslog wird dauerhaft entfernt.',
+    confirmText: 'Löschen',
+    danger: true,
+    onConfirm: () => {
+      const u = getActiveUser();
+      u.logs = u.logs.filter((l) => l.id !== logId);
+      saveState();
+      render();
+      showToast('Eintrag gelöscht');
+    }
+  });
 }
 
 function updateWeekdaySchedule(wIdx, val) {
@@ -3509,42 +4101,74 @@ function updateWeekdaySportLabel(wIdx, label) {
 function addNewDayPrompt() {
   const u = getActiveUser();
   if (!u?.plan) return;
-  const name = prompt('Name des neuen Trainingstags (z. B. Push, Pull, Beine, Ganzkörper):');
-  if (!name || !name.trim()) return;
-  u.plan.days.push({ id: uid('day'), name: name.trim(), exercises: [] });
-  saveState();
-  render();
+  openInputDialog({
+    title: 'Neuer Trainingstag',
+    label: 'Name des Trainingstags',
+    placeholder: 'z. B. Push, Pull, Beine oder Ganzkörper',
+    confirmText: 'Hinzufügen',
+    onConfirm: (name) => {
+      u.plan.days.push({ id: uid('day'), name, exercises: [] });
+      saveState();
+      render();
+      showToast(`Trainingstag „${name}“ hinzugefügt`);
+    }
+  });
 }
 
 function renameDayPrompt(dayId) {
   const d = getActiveUser()?.plan?.days.find((x) => x.id === dayId);
   if (!d) return;
-  const name = prompt('Neuer Name für den Trainingstag:', d.name);
-  if (!name || !name.trim()) return;
-  d.name = name.trim();
-  saveState();
-  render();
+  openInputDialog({
+    title: 'Trainingstag umbenennen',
+    label: 'Neuer Name',
+    value: d.name,
+    confirmText: 'Speichern',
+    onConfirm: (name) => {
+      d.name = name;
+      saveState();
+      render();
+      showToast(`Umbenannt in „${name}“`);
+    }
+  });
 }
 
 function deleteDay(dayId) {
   const u = getActiveUser();
-  if (!u?.plan || !confirm('Diesen Trainingstag wirklich löschen?')) return;
-  u.plan.days = u.plan.days.filter((d) => d.id !== dayId);
-  Object.keys(u.plan.schedule || {}).forEach((k) => {
-    if (u.plan.schedule[k]?.dayId === dayId) u.plan.schedule[k] = { type: 'rest' };
+  const d = u?.plan?.days.find((x) => x.id === dayId);
+  if (!u?.plan || !d) return;
+  openConfirmDialog({
+    title: `„${d.name}“ löschen?`,
+    message: 'Dieser Trainingstag und seine Übungszuordnung werden aus dem Plan entfernt.',
+    confirmText: 'Löschen',
+    danger: true,
+    onConfirm: () => {
+      u.plan.days = u.plan.days.filter((x) => x.id !== dayId);
+      Object.keys(u.plan.schedule || {}).forEach((k) => {
+        if (u.plan.schedule[k]?.dayId === dayId) u.plan.schedule[k] = { type: 'rest' };
+      });
+      saveState();
+      render();
+      showToast(`„${d.name}“ gelöscht`);
+    }
   });
-  saveState();
-  render();
 }
 
 function renamePlanPrompt() {
   const u = getActiveUser();
   if (!u?.plan) return;
-  const name = prompt('Name deines Trainingsplans:', u.plan.name || '');
-  if (!name || !name.trim()) return;
-  u.plan.name = name.trim();
-  saveState();
-  render();
+  openInputDialog({
+    title: 'Trainingsplan umbenennen',
+    label: 'Neuer Plan-Name',
+    value: u.plan.name || '',
+    placeholder: 'z. B. Push / Pull / Beine',
+    confirmText: 'Speichern',
+    onConfirm: (name) => {
+      u.plan.name = name;
+      saveState();
+      render();
+      showToast(`Plan heißt jetzt „${name}“`);
+    }
+  });
 }
 
 function setTheme(t) { const u = getActiveUser(); u.settings.theme = t; saveState(); render(); }
@@ -3630,7 +4254,8 @@ function renderExerciseGuideModal(guide) {
       </div>
     ` : ''}
 
-    <div class="row" style="justify-content:flex-end;margin-top:10px;">
+    <div class="row-between" style="margin-top:10px;">
+      ${guideBackAction ? `<button class="btn btn-sm" onclick="returnFromGuide()">← Zurück zur Suche</button>` : '<span></span>'}
       <button class="btn btn-primary" onclick="closeModal()">Verstanden</button>
     </div>
   `);
@@ -3751,19 +4376,27 @@ function updateQuickProfileField(key, val) { const u = getActiveUser(); u.profil
 function updateBoolSetting(key, val) { const u = getActiveUser(); u.settings[key] = Boolean(val); saveState(); showToast('Einstellung gespeichert'); }
 
 function resetAllData() {
-  if (!confirm('Wirklich alle lokalen Daten (Pläne, Logs & Profile) auf diesem Gerät löschen?')) return;
-  localStorage.removeItem(STORAGE_KEY);
-  rootState = defaultRootState();
-  stopRestTimer();
-  switchTab('workout');
-  showToast('Alle lokalen Daten gelöscht');
+  openConfirmDialog({
+    title: 'Alle lokalen Daten löschen?',
+    message: 'Alle Pläne, Trainingslogs, eigene Übungen und Profile auf diesem Gerät werden unwiderruflich gelöscht.',
+    confirmText: 'Alles löschen',
+    danger: true,
+    onConfirm: () => {
+      localStorage.removeItem(STORAGE_KEY);
+      rootState = defaultRootState();
+      syncActiveCustomExercises();
+      stopRestTimer();
+      switchTab('workout');
+      showToast('Alle lokalen Daten gelöscht');
+    }
+  });
 }
 
 /* ============================================================================
    GLOBAL WINDOW BINDINGS
    ============================================================================ */
 Object.assign(window, {
-  applySwUpdate, triggerInstall, switchTab, closeModal,
+  applySwUpdate, checkForAppUpdate, triggerInstall, switchTab, closeModal, submitActiveDialog,
   openProfileEntry, openProfileManagerModal, openEditProfileModal,
   saveProfileModal, clearProfileToNeutral, switchUserProfile, deleteUserProfile,
   adjustRest, stopRestTimer, startRestTimer, toggleStopwatch,
@@ -3773,8 +4406,13 @@ Object.assign(window, {
   toggleSetDone, toggleSessionCue, addSetToSessionEx, removeSetFromSessionEx,
   moveSessionEx, openSwapSessionExModal, applySessionExSwap,
   openFinishWorkoutModal, confirmFinishWorkout, openAddSessionExModal,
-  fillSessionExFromDb, confirmAddSessionEx, openSwitchDayConfirm, discardActiveSession,
-  openAssistantModal, toggleAstSplitRow, applyAssistantPlan, openExistingPlanWalkthrough, wtGoToStep, wtJumpToDay, wtToggleAltPreview, wtSwapCurrentExercise, wtRestoreOriginalExercise, wtAdjustCurrentField, wtRemoveCurrentExercise, wtFinishAndSave, startBlankPlan,
+  confirmAddSessionEx, openSwitchDayConfirm, discardActiveSession,
+  openExerciseCatalogModal, openExercisePickerModal, updateExPickerSearch, setExPickerGroup, setExPickerEquip,
+  openGuideFromPicker, returnFromGuide, selectExerciseFromPicker, openCustomFromPicker,
+  openCustomExerciseModal, saveCustomExerciseModal, deleteCustomExercise,
+  openAssistantModal, toggleAstSplitRow, applyAssistantPlan, confirmPostCreatePlan, switchPostCreateToWalkthrough,
+  openExistingPlanWalkthrough, wtGoToStep, wtSetTab, wtSetPlanName, wtJumpToDay, wtToggleAltPreview, wtSwapCurrentExercise, wtRestoreOriginalExercise, wtAdjustCurrentField, wtRemoveCurrentExercise, wtFinishAndSave,
+  startBlankPlan, confirmBlankPlan,
   updatePendingImportName, togglePendingSheet, autoFixSwappedCols,
   cancelSpreadsheetImport, finalizeSpreadsheetImport,
   renamePlanPrompt, addNewDayPrompt, renameDayPrompt, deleteDay,
@@ -3789,6 +4427,7 @@ Object.assign(window, {
 /* ============================================================================
    BOOT
    ============================================================================ */
+syncActiveCustomExercises();
 applyTheme();
 registerServiceWorker();
 ensureStopwatchLoop();
